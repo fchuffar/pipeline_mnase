@@ -127,6 +127,16 @@ k = strsplit(model_formula, "~|\\+")[[1]][2]
     print(paste0("size factors on ", sum(ctl), " control features (of ", nrow(dds), ")"))
     print(summary(DESeq2::sizeFactors(dds)))
     print(paste0("Spearman(size factors on the controls, on all the features): ", round(cor(DESeq2::sizeFactors(dds), sf_all, method = "spearman"), 3)))
+  } else if (substr(model_func_name, 1, 11) == "deseq2gcapc") {
+    # GC normalization (03_gcapc.Rmd): one factor per feature and per sample, in place of the size factors
+    tile_prefix = substr(model_func_name, 12, 100) # e.g. "tiles1000"
+    nf = readRDS(paste0("nf_gcapc_", tile_prefix, "_", prefix, ".rds"))
+    if (!all(rownames(dds) %in% rownames(nf)) || !all(colnames(dds) %in% colnames(nf))) {stop("nf_gcapc: features or samples of the model missing")}
+    nf = nf[rownames(dds), colnames(dds)]
+    nf = nf / exp(rowMeans(log(nf)))                  # rows centred again on the samples of the model
+    stopifnot(!anyNA(nf), all(nf > 0))
+    DESeq2::normalizationFactors(dds) = nf
+    print(summary(as.vector(log2(nf))))
   } else if (model_func_name != "deseq2") {
     stop(paste0("unknown model_func_name: ", model_func_name))
   }
@@ -224,9 +234,10 @@ Latent factors (LF) of the features with `lfmm::lfmm_ridge` (as in `pipeline_dna
 
 - `lf_k` (default 10) factors, ridge `lf_lambda` (default 1e-5); `lf_max_feat` (default 200,000): above it, only the most variable features are used (e.g. `tiles1000`).
 - Output: one file per factor, as the RUVg factors of `04_ruv.Rmd`: `e_LF<i>_<prefix>_<lf_from>.rds` (vector named by sample, scaled), with
-  `lf_from` = `<model_func_name>_<model_formula>_lfmm`. Not read by `exp_grp.R` yet.
+  `lf_from` = `<model_func_name>_<model_formula>_lfmm`. Read by `exp_grp.R` for the models `<model_formula>+LF1+...`.
+- Not computed when `model_formula` already has LF terms: these models use the factors of the model without them (`exp_grp.R`), nobody reads factors of their own.
 
-```{r latent_factors, results="verbatim", fig.height=5}
+```{r latent_factors, results="verbatim", fig.height=5, eval=!grepl("\\+LF[0-9]", model_formula)}
 if (!exists("lf_k")) {lf_k = 10}
 if (!exists("lf_lambda")) {lf_lambda = 1e-5}
 if (!exists("lf_max_feat")) {lf_max_feat = 200000}
