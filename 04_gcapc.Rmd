@@ -113,10 +113,11 @@ Their GC covers the GC range of the peaks (5 kb tiles average the GC: GC-rich pe
 
 ```{r tiles, results="verbatim"}
 suppressMessages({library(data.table); library(GenomicRanges); library(Rsamtools)})
+if (!exists("mreadRDS")) {mreadRDS = memoise::memoise(readRDS, cache = cachem::cache_mem(max_size = 10*1024 * 1024^2))}
 f = paste0("datashare/", gse, "/raw_counts_", tile_prefix, ".rds")
 if (file.exists(f)) {
-  m = readRDS(f)[, e$gsm]
-  pf = readRDS(paste0("datashare/", gse, "/pf_", tile_prefix, ".rds"))[rownames(m), ]
+  m = mreadRDS(f)[, e$gsm]
+  pf = mreadRDS(paste0("datashare/", gse, "/pf_", tile_prefix, ".rds"))[rownames(m), ]
   tgr = GRanges(pf$chr, IRanges(pf$start, pf$end))
 } else {
   # raw counts not exported (03_count.Rmd not rendered for this prefix): featureCounts table, only the columns of the samples
@@ -203,9 +204,9 @@ print(slopes[signal_share < .01])
 Peaks of `peak_prefix`: raw counts (`raw_counts_<peak_prefix>.rds`, `03_count.Rmd`), coordinates, GC and width.
 
 ```{r peaks, results="verbatim"}
-cnt = readRDS(paste0("datashare/", gse, "/raw_counts_", peak_prefix, ".rds"))[, e$gsm]
+cnt = mreadRDS(paste0("datashare/", gse, "/raw_counts_", peak_prefix, ".rds"))[, e$gsm]
 colnames(cnt) = rownames(e)
-pk = readRDS(paste0("datashare/", gse, "/pf_", peak_prefix, ".rds"))[rownames(cnt), ]
+pk = mreadRDS(paste0("datashare/", gse, "/pf_", peak_prefix, ".rds"))[rownames(cnt), ]
 pgr = GRanges(pk$chr, IRanges(pk$start, pk$end))
 gc_peaks = rep(NA_real_, length(pgr))
 for (b in split(seq_along(pgr), ceiling(seq_along(pgr) / 200000))) {
@@ -582,6 +583,40 @@ abline(h = mean(slopes$peak_slope_corrected), lty = 3)
 ```
 
 A residual dependence (negative correlation) means an over-correction: the peaks follow only part of the signal slope (regression slope < 1 above).
+
+## Peak slope and factors of interest
+
+Association of the peak slope, before (left) and after correction (right, `peak_slope_corrected`), with each factor of interest (`factoi`, `exp_grp.R`).
+Factor: boxplot per level, share of variance explained (R2 of `lm`) and Kruskal-Wallis p-value; numeric variable: scatter plot, Pearson r and Spearman p-value.
+After correction, an association that persists means a GC dependence of the peaks that the signal curve of the tiles does not capture for this factor.
+
+```{r slopes_factoi, fig.width=10, fig.height=5, results="verbatim"}
+fois = intersect(factoi, colnames(e))
+if (length(fois) == 0) {print("no factor of interest (factoi) in e")}
+assoc = list()
+for (v in fois) {
+  x = e[slopes$sample, v]
+  if (is.character(x)) x = as.factor(x)
+  layout(matrix(1:2, 1), respect = TRUE); par(cex = 1, las = 1, mgp = c(2.6, .7, 0), mar = c(5.5, 4.3, 3.2, .5))
+  yr = range(slopes$peak_slope, slopes$peak_slope_corrected)
+  for (y in c("peak_slope", "peak_slope_corrected")) {
+    yy = slopes[[y]]; k = !is.na(x) & !is.na(yy)
+    if (is.factor(x)) {
+      xf = droplevels(x[k])
+      r2 = summary(lm(yy[k] ~ xf))$r.squared; p = kruskal.test(yy[k], xf)$p.value
+      boxplot(yy[k] ~ xf, col = "grey90", ylim = yr, xlab = "", ylab = y, las = 2, main = sprintf("%s: R2 %.2f, KW p = %.1e", v, r2, p), cex.main = .9)
+      stripchart(yy[k] ~ xf, vertical = TRUE, method = "jitter", pch = 16, cex = .5, col = adjustcolor("#2a78d6", .5), add = TRUE)
+      assoc[[length(assoc) + 1]] = data.table(factor = v, type = "factor", slope = y, n = sum(k), levels = nlevels(xf), R2 = round(r2, 3), r = NA_real_, p = signif(p, 3))
+    } else {
+      r = cor(x[k], yy[k]); p = cor.test(x[k], yy[k], method = "spearman", exact = FALSE)$p.value
+      plot(x[k], yy[k], pch = 16, cex = .7, col = adjustcolor("#2a78d6", .6), ylim = yr, xlab = v, ylab = y, main = sprintf("%s: r = %.2f, Spearman p = %.1e", v, r, p), cex.main = .9)
+      abline(lm(yy[k] ~ x[k]), lwd = 2)
+      assoc[[length(assoc) + 1]] = data.table(factor = v, type = "numeric", slope = y, n = sum(k), levels = NA_integer_, R2 = round(r^2, 3), r = round(r, 3), p = signif(p, 3))
+    }
+  }
+}
+if (length(assoc)) print(rbindlist(assoc))
+```
 
 # Session information
 

@@ -1,6 +1,6 @@
 ---
 title: "Comparison of the differential models"
-subtitle: "DER and their overlap, l2fc vs distance to TSS, l2fc correlation between models, tss_ratio vs status within strata"
+subtitle: "DER and their overlap, up and down windows and DER, l2fc vs distance to TSS, l2fc correlation between models, tss_ratio vs status within strata"
 author: "Florent Chuffart"
 date: "`r Sys.Date()`"
 output:
@@ -16,24 +16,36 @@ output:
 
 ```{r params}
 if (!exists("prefix")) {prefix = "peaks10"}
-if (!exists("model_func_name")) {model_func_name = "deseq2"}
+# normalizations (model_func_name of 04_da.Rmd): deseq2 (size factors), deseq2gcapc<tile_prefix> (GC normalization factors, 03_gcapc.Rmd), ...
+if (!exists("model_func_names")) {model_func_names = if (exists("model_func_name")) model_func_name else "deseq2"}
 if (!exists("pval_threshs")) {pval_threshs = c("0.05", "0.01", "0.001")}
 if (!exists("strata")) {strata = c("experimenter", "study")}
-# models: by default all the ewas4combp files of the prefix (04_da.Rmd)
-ewas_pattern = paste0("^ewas4combp_", gse, "_", prefix, "_", model_func_name, "_(~.*)\\.bed$")
-if (!exists("models")) {models = sub(ewas_pattern, "\\1", list.files(".", pattern = ewas_pattern))}
-ewas_file = function(m) paste0("ewas4combp_", gse, "_", prefix, "_", model_func_name, "_", m, ".bed")
-der_file = function(m, t) paste0("dmrcombp_", prefix, "_", model_func_name, "_", m, "_", t, ".regions-t.bed")
-models = models[file.exists(ewas_file(models))]
+# formulas: by default all the ewas4combp files of the prefix and normalizations (04_da.Rmd)
+ewas_pattern = paste0("^ewas4combp_", gse, "_", prefix, "_(", paste(model_func_names, collapse = "|"), ")_(~.*)\\.bed$")
+if (!exists("models")) {models = unique(sub(ewas_pattern, "\\2", list.files(".", pattern = ewas_pattern)))}
+# one model = a normalization and a formula ("<model_func_name>_<formula>" in the file names), all the formulas for each normalization
+run = as.vector(t(outer(model_func_names, models, paste, sep = "_")))
+mfn = sub("_~.*$", "", run); formula = sub("^.*?_~", "~", run)
+# label of a model in the tables and figures: the formula, prefixed by a short tag of the normalization when there are several (sf: size factors, gc: GC)
+norm_tag = ifelse(mfn == "deseq2", "sf", ifelse(grepl("^deseq2gcapc", mfn), "gc", mfn))
+if (length(unique(norm_tag)) < length(unique(mfn))) {norm_tag = mfn}   # several GC normalizations: full names
+models = if (length(model_func_names) > 1) paste0("[", norm_tag, "] ", formula) else formula
+run_of = setNames(run, models)
+ewas_file = function(m) paste0("ewas4combp_", gse, "_", prefix, "_", run_of[m], ".bed")
+der_file = function(m, t) paste0("dmrcombp_", prefix, "_", run_of[m], "_", t, ".regions-t.bed")
+k = file.exists(ewas_file(models)); models = models[k]; mfn = mfn[k]; formula = formula[k]; norm_tag = norm_tag[k]
 # family: all samples (first term status) or a subset of samples (first term status_<subset>, exp_grp.R)
-first_term = sub("^~([^+]+).*$", "\\1", models)
+first_term = sub("^~([^+]+).*$", "\\1", formula)
 family = ifelse(first_term == "status", "all samples", sub("^status_", "", first_term))
-ord = order(family != "all samples", family, lengths(strsplit(models, "+", fixed = TRUE)), models)
-models = models[ord]; family = family[ord]
+# order: normalization, family, then base model (without the latent factors LF<i> / W<i>), then number of latent factors
+base_model = gsub("\\+(LF|W)[0-9]+", "", formula)
+n_lf = lengths(regmatches(formula, gregexpr("\\+(LF|W)[0-9]+", formula)))
+ord = order(match(mfn, model_func_names), family != "all samples", family, lengths(strsplit(base_model, "+", fixed = TRUE)), base_model, n_lf)
+models = models[ord]; family = family[ord]; mfn = mfn[ord]; formula = formula[ord]; norm_tag = norm_tag[ord]; first_term = first_term[ord]
 ```
 
-- `prefix` = "`r prefix`", `model_func_name` = "`r model_func_name`", comb-p seed thresholds: `r paste(pval_threshs, collapse = ", ")`.
-- `r length(models)` models (`ewas4combp_<gse>_<prefix>_<model_func_name>_<formula>.bed`, written by `04_da.Rmd`). Models whose first term is `status_<subset>` (`exp_grp.R`) are fitted on a subset of samples (a lot, or SD + one CP diagnosis): the other samples have `NA` and are dropped by `04_da.Rmd`.
+- `prefix` = "`r prefix`", normalizations (`model_func_name` of `04_da.Rmd`): `r paste(model_func_names, collapse = ", ")`, comb-p seed thresholds: `r paste(pval_threshs, collapse = ", ")`.
+- `r length(models)` models (`ewas4combp_<gse>_<prefix>_<model_func_name>_<formula>.bed`, written by `04_da.Rmd`), one per normalization and formula. With several normalizations, a model is labelled by a tag of its normalization: `[sf]` DESeq2 size factors (`deseq2`), `[gc]` GC normalization factors (`deseq2gcapc<tile_prefix>`, `03_gcapc.Rmd`). Models whose first term is `status_<subset>` (`exp_grp.R`) are fitted on a subset of samples (a lot, or SD + one CP diagnosis): the other samples have `NA` and are dropped by `04_da.Rmd`.
 
 ```{r samples, child="samples.Rmd"}
 ```
@@ -71,32 +83,160 @@ write.csv(recap, paste0("04_models_", prefix, "_der_counts.csv"), row.names = FA
 
 `pct_p05`: share of windows with p < 0.05 (5% expected without any effect).
 
-```{r der_barplot, fig.height=7}
+## Up and down
+
+**Windows**: number of windows with p < 0.05, 0.01 and 0.001 (and BH-adjusted p < 0.05), higher in CP (`up`, l2fc > 0) or lower in CP (`down`, l2fc < 0), and share of `up` (50% expected without any directional effect).
+
+**DER**: comb-p regions have no sign. Each DER gets the sign of the windows it contains whose p is below its seed threshold: `up` if they all have l2fc > 0, `down` if they all have l2fc < 0, `mixed` otherwise (if no window passes the seed, which should not occur, the sign of the mean l2fc of its windows is used).
+
+```{r updown, results="verbatim"}
+win_thresh = c(.05, .01, .001)
+updown_win = do.call(rbind, lapply(models, function(m) {
+  w = ew[[m]]
+  res = data.frame(model = m)
+  for (t in win_thresh) {
+    k = w$pval < t
+    res[[paste0("up_p", t)]] = sum(k & w$l2fc > 0); res[[paste0("down_p", t)]] = sum(k & w$l2fc < 0)
+    res[[paste0("pct_up_p", t)]] = round(100 * mean(w$l2fc[k] > 0), 1)
+  }
+  k = p.adjust(w$pval, "BH") < .05
+  res$up_bh0.05 = sum(k & w$l2fc > 0); res$down_bh0.05 = sum(k & w$l2fc < 0); res$pct_up_bh0.05 = round(100 * mean(w$l2fc[k] > 0), 1)
+  res
+}))
+print(updown_win, row.names = FALSE)
+
+# windows as summits (1 bp), as in the section l2fc vs. distance to TSS
+ew_gr = lapply(ew, function(w) GRanges(w$chrom, IRanges(w$end, w$end)))
+der_sign = function(m, t) {
+  g = ders[[t]][[m]]
+  if (is.null(g)) {return(NULL)}   # comb-p not run for this seed
+  if (length(g) == 0) {return(character(0))}
+  w = ew[[m]]; h = findOverlaps(g, ew_gr[[m]])
+  q = S4Vectors::queryHits(h); s = S4Vectors::subjectHits(h)
+  sig = w$pval[s] < as.numeric(t)
+  n_up = tabulate(q[sig & w$l2fc[s] > 0], length(g)); n_down = tabulate(q[sig & w$l2fc[s] < 0], length(g))
+  mean_l2fc = tapply(w$l2fc[s], factor(q, levels = seq_along(g)), mean)
+  ifelse(n_up > 0 & n_down == 0, "up", ifelse(n_down > 0 & n_up == 0, "down", ifelse(n_up + n_down > 0, "mixed", ifelse(mean_l2fc > 0, "up", "down"))))
+}
+der_signs = lapply(pval_threshs, function(t) {r = lapply(models, der_sign, t = t); names(r) = models; r})
+names(der_signs) = pval_threshs
+# DER sets: one per model and comb-p seed (the seed as a second level, like the normalization), ordered by normalization, seed, then model;
+# label: the formula, prefixed by the normalization tag and the seed when there are several ([sf 0.05] ~status); seeds without comb-p run left out
+der_sets = expand.grid(model = models, seed = pval_threshs, stringsAsFactors = FALSE)
+der_sets = der_sets[order(match(mfn[match(der_sets$model, models)], model_func_names), match(der_sets$seed, pval_threshs), match(der_sets$model, models)), ]
+der_sets = der_sets[!sapply(seq_len(nrow(der_sets)), function(i) is.null(ders[[der_sets$seed[i]]][[der_sets$model[i]]])), ]
+i_m = match(der_sets$model, models)
+der_tag = trimws(paste(if (length(model_func_names) > 1) norm_tag[i_m] else "", if (length(pval_threshs) > 1) der_sets$seed else ""))
+der_sets$label = ifelse(der_tag == "", formula[i_m], paste0("[", der_tag, "] ", formula[i_m]))
+der_sets$family = family[i_m]
+d_all = setNames(lapply(seq_len(nrow(der_sets)), function(i) ders[[der_sets$seed[i]]][[der_sets$model[i]]]), der_sets$label)
+sg_all = setNames(lapply(seq_len(nrow(der_sets)), function(i) der_signs[[der_sets$seed[i]]][[der_sets$model[i]]]), der_sets$label)
+der_sets$up = sapply(sg_all, function(x) sum(x == "up")); der_sets$down = sapply(sg_all, function(x) sum(x == "down"))
+updown_der = do.call(rbind, lapply(models, function(m) {
+  res = data.frame(model = m)
+  for (t in pval_threshs) {
+    x = der_signs[[t]][[m]]
+    if (is.null(x)) {res[paste0(c("up_", "down_", "mixed_", "pct_up_"), t)] = NA; next}
+    res[[paste0("up_", t)]] = sum(x == "up"); res[[paste0("down_", t)]] = sum(x == "down"); res[[paste0("mixed_", t)]] = sum(x == "mixed")
+    res[[paste0("pct_up_", t)]] = round(100 * sum(x == "up") / sum(x %in% c("up", "down")), 1)
+  }
+  res
+}))
+print(updown_der, row.names = FALSE)
+write.csv(updown_win, paste0("04_models_", prefix, "_windows_updown.csv"), row.names = FALSE)
+write.csv(updown_der, paste0("04_models_", prefix, "_der_updown.csv"), row.names = FALSE)
+```
+
+Up (higher in CP, right) and down (lower in CP, left) per model, for the windows at each p threshold and for the DER at each seed.
+
+```{r updown_plot, fig.width=12, fig.height=6}
+# 2 panels per row, model names on the y axis of each panel (same order as the tables, top to bottom)
+updown_bar = function(up, down, main) {
+  par(mar = c(4, 15, 3, 1))
+  xl = c(-1, 1) * max(c(up, down, 1), na.rm = TRUE)
+  y = length(models):1
+  plot(0, type = "n", xlim = xl, ylim = c(.5, length(models) + .5), yaxt = "n", ylab = "", xlab = "down (lower in CP) | up (higher in CP)", main = main, yaxs = "i")
+  axis(2, at = y, labels = models, las = 1, cex.axis = .6, tick = FALSE)
+  up[is.na(up)] = 0; down[is.na(down)] = 0
+  rect(0, y - .4, up, y + .4, col = "#eb6834", border = NA)
+  rect(-down, y - .4, 0, y + .4, col = "#2a78d6", border = NA)
+  abline(v = 0, col = "grey30")
+}
+layout(matrix(1:2, 1), respect = TRUE); par(cex = 1)
+for (t in win_thresh) {updown_bar(updown_win[[paste0("up_p", t)]], updown_win[[paste0("down_p", t)]], paste0("windows p < ", t))}
+for (t in pval_threshs) {if (all(is.na(updown_der[[paste0("up_", t)]]))) {next}   # comb-p not run for this seed
+  updown_bar(updown_der[[paste0("up_", t)]], updown_der[[paste0("down_", t)]], paste0("DER (seed ", t, ")"))}
+```
+
+DER per model and comb-p seed (labels `[normalization seed] formula`, ordered by normalization, seed, then model); dark: models on all samples, light: on a subset.
+
+```{r der_barplot, fig.height=max(7, nrow(der_sets) / 4)}
 layout(1, respect = TRUE)
-par(mar = c(4, 22, 2, 1))
-x = recap[nrow(recap):1, paste0("DER_", pval_threshs[1])]
-barplot(x, horiz = TRUE, names.arg = rev(models), las = 1, cex.names = .6, col = ifelse(rev(family) == "all samples", "grey40", "grey75"), border = NA,
-  xlab = paste0("number of DER (seed ", pval_threshs[1], ")"), main = "DER per model (dark: all samples, light: subsets)")
+par(mar = c(4, 22, 2, 3))
+x = rev(lengths(d_all))
+bp = barplot(x, horiz = TRUE, names.arg = rev(der_sets$label), las = 1, cex.names = .6, col = ifelse(rev(der_sets$family) == "all samples", "grey40", "grey75"), border = NA,
+  xlim = c(0, 1.12 * max(x, 1)), xlab = "number of DER", main = "DER per model and seed")
+text(x + .01 * max(x, 1), bp, x, adj = 0, cex = .55, xpd = TRUE)
 ```
 
 ## Overlap of the DER between models
 
-Percentage of the DER (seed `r pval_threshs[1]`) of the model in row overlapping at least one DER of the model in column (not symmetric).
+Each DER set is a model and a comb-p seed (labels `[normalization seed] formula`): percentage of the DER of the set in row overlapping at least one DER of the set in column (not symmetric).
+In each cell, bottom bar: up / down balance of these overlapping DER of the row set (orange: up, blue: down), i.e. of the intersection.
+Right of each row: up / down balance of all the DER of the set in row (orange: up, higher in CP; blue: down, lower in CP; section Up and down), with the numbers of up and down DER.
 
-```{r der_overlap, fig.height=9}
-d1 = ders[[pval_threshs[1]]]
-ov = sapply(models, function(b) sapply(models, function(a) {
+```{r der_overlap, fig.height=max(9, nrow(der_sets) / 2.5), results="verbatim"}
+d1 = d_all; dl = der_sets$label
+ov = sapply(dl, function(b) sapply(dl, function(a) {
   if (is.null(d1[[a]]) || length(d1[[a]]) == 0 || is.null(d1[[b]])) {NA} else {100 * mean(overlapsAny(d1[[a]], d1[[b]]))}
 }))
-heat = function(z, zlim, main, pal, fmt = "%.0f", labs = models) {
+heat = function(z, zlim, main, pal, fmt = "%.0f", labs = models, up = NULL, down = NULL, cell_up = NULL) {
   layout(1, respect = TRUE)
-  par(mar = c(16, 16, 3, 1))
+  par(mar = c(16, 16, 3, ifelse(is.null(up), 1, 7)))
   image(1:ncol(z), 1:nrow(z), t(z[nrow(z):1, , drop = FALSE]), col = pal, zlim = zlim, axes = FALSE, xlab = "", ylab = "", main = main)
   axis(1, at = 1:ncol(z), labels = labs, las = 2, cex.axis = .55, tick = FALSE)
   axis(2, at = 1:nrow(z), labels = rev(labs), las = 1, cex.axis = .55, tick = FALSE)
-  for (i in 1:nrow(z)) for (j in 1:ncol(z)) if (!is.na(z[i, j])) text(j, nrow(z) - i + 1, sprintf(fmt, z[i, j]), cex = .45)
+  for (i in 1:nrow(z)) for (j in 1:ncol(z)) if (!is.na(z[i, j])) text(j, nrow(z) - i + 1 + ifelse(is.null(cell_up), 0, .12), sprintf(fmt, z[i, j]), cex = .45)
+  if (!is.null(cell_up)) {   # up share of the intersection: thin bar at the bottom of each cell
+    for (i in 1:nrow(z)) for (j in 1:ncol(z)) if (!is.na(cell_up[i, j])) {
+      y = nrow(z) - i + 1
+      rect(j - .4, y - .38, j - .4 + .8 * cell_up[i, j], y - .22, col = "#eb6834", border = NA)
+      rect(j - .4 + .8 * cell_up[i, j], y - .38, j + .4, y - .22, col = "#2a78d6", border = NA)
+    }
+  }
+  if (!is.null(up)) {   # up / down bar of each row, in the right margin (positions in the margin, whatever the number of models)
+    par(xpd = TRUE)
+    xm = grconvertX(c(par("plt")[2], 1), "nfc", "user"); mw = diff(xm)   # right margin, in user coordinates
+    x0 = xm[1] + .05 * mw; wb = .5 * mw
+    for (i in 1:nrow(z)) {
+      y = nrow(z) - i + 1; n = up[i] + down[i]
+      if (is.na(n)) next
+      if (n == 0) {text(x0 + wb + .04 * mw, y, "0 / 0", adj = 0, cex = .45); next}   # no signed DER (empty set, or mixed only)
+      rect(x0, y - .35, x0 + wb * up[i] / n, y + .35, col = "#eb6834", border = NA)
+      rect(x0 + wb * up[i] / n, y - .35, x0 + wb, y + .35, col = "#2a78d6", border = NA)
+      text(x0 + wb + .04 * mw, y, paste0(up[i], " / ", down[i]), adj = 0, cex = .45)
+    }
+    text(x0 + wb / 2, nrow(z) + .9, "up / down", cex = .55)
+    par(xpd = FALSE)
+  }
 }
-heat(ov, c(0, 100), "% of DER (row) overlapping DER (column)", colorRampPalette(c("white", "steelblue"))(101))
+# intersection: DER of the row set overlapping a DER of the column set; their up share, and the share whose overlapped DER has the same sign
+sg = sg_all
+inter = lapply(dl, function(a) lapply(dl, function(b) {
+  if (is.null(d1[[a]]) || length(d1[[a]]) == 0 || is.null(d1[[b]]) || length(d1[[b]]) == 0) {return(c(up = NA, same = NA))}
+  h = findOverlaps(d1[[a]], d1[[b]]); qa = S4Vectors::queryHits(h); qb = S4Vectors::subjectHits(h)
+  k = unique(qa); if (length(k) == 0) {return(c(up = NA, same = NA))}
+  same = tapply(sg[[a]][qa] == sg[[b]][qb], qa, all)   # a DER is concordant if all the DER it overlaps have its sign
+  c(up = mean(sg[[a]][k] == "up"), same = 100 * mean(same))
+}))
+cell_up = t(sapply(inter, function(r) sapply(r, `[`, "up"))); dimnames(cell_up) = list(dl, dl)
+same = t(sapply(inter, function(r) sapply(r, `[`, "same"))); dimnames(same) = list(dl, dl)
+heat(ov, c(0, 100), "% of DER (row) overlapping DER (column)", colorRampPalette(c("white", "steelblue"))(101), labs = dl,
+  up = der_sets$up, down = der_sets$down, cell_up = cell_up)
+print("% up among the DER of the row set overlapping a DER of the column set:")
+print(round(100 * cell_up))
+print("% of these overlapping DER whose overlapped DER all have the same sign (sign concordance):")
+print(round(same))
 write.csv(round(ov, 1), paste0("04_models_", prefix, "_der_overlap.csv"))
 ```
 
@@ -130,9 +270,10 @@ print(round(t(p05), 1))
 
 ```{r dist_tss_plot, fig.height=8}
 fams = unique(family)
-cols = function(n) c("#2a78d6", "#eb6834", "#1baf7a", "#8e5cd9", "#d4a017", "#e87ba4", "#666666", "#17becf", "#8c564b", "#bcbd22", "#000000")[seq_len(n)]
-groups = list("all samples" = models[family == "all samples"], "subsets" = models[family != "all samples"])
-groups = groups[lengths(groups) > 0]
+cols = function(n) c("#2a78d6", "#eb6834", "#1baf7a", "#8e5cd9", "#d4a017", "#e87ba4", "#666666", "#17becf", "#8c564b", "#bcbd22", "#000000", "#c23b75")[seq_len(n)]
+# one row per normalization (when several) and family (all samples / subsets)
+grp = paste0(if (length(unique(mfn)) > 1) paste0("[", norm_tag, "] ") else "", ifelse(family == "all samples", "all samples", "subsets"))
+groups = split(models, factor(grp, levels = unique(grp)))
 layout(matrix(seq_len(3 * length(groups)), ncol = 3, byrow = TRUE), respect = TRUE)
 for (g in names(groups)) {
   m = groups[[g]]
