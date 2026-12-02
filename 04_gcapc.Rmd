@@ -1,4 +1,4 @@
----
+  ---
 title: "GC bias normalization of the peaks with the gcapc mixture model fitted on tiles"
 author: "Florent Chuffart"
 date: "`r Sys.Date()`"
@@ -129,8 +129,8 @@ if (file.exists(f)) {
 }
 colnames(m) = rownames(e)
 chrs = paste0("chr", 1:22)
-gap = fread("gap_hg38.txt.gz"); gap = GRanges(gap$V2, IRanges(gap$V3 + 1, gap$V4))
-bl = fread("hg38-blacklist.v2.bed.gz"); bl = GRanges(bl$V1, IRanges(bl$V2 + 1, bl$V3))
+gap = fread("~/projects/datashare/genomes/Homo_sapiens/UCSC/hg38/gap_hg38.txt.gz"); gap = GRanges(gap$V2, IRanges(gap$V3 + 1, gap$V4))
+bl = fread("~/projects/datashare/genomes/Homo_sapiens/UCSC/hg38/hg38-blacklist.v2.bed.gz"); bl = GRanges(bl$V1, IRanges(bl$V2 + 1, bl$V3))
 ok = which(as.character(seqnames(tgr)) %in% chrs & !overlapsAny(tgr, gap) & !overlapsAny(tgr, bl))
 fa = FaFile(paste0("datashare/genomes/", species, "/", annotation, "/", version, "/Sequence/WholeGenomeFasta/genome.fa"))
 gc_tiles = rep(NA_real_, length(ok))
