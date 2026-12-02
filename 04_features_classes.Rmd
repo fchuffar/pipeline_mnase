@@ -1,0 +1,570 @@
+---
+title: "Features characterization: TSS, chromatin states, cCRE and repeats"
+author: "Florent Chuffart"
+date: "`r Sys.Date()`"
+output:
+  rmarkdown::html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+---
+
+
+```{r header, child="header.Rmd"}
+```
+
+```{r}
+if (!exists("prefix")) {prefix = "fatpeaks10"}
+out_prefix = paste0("features_classes_", prefix)
+if (!exists("COMPUTEFEATCLASSES")) {COMPUTEFEATCLASSES = !file.exists(paste0(out_prefix, ".tsv"))}
+```
+
+- prefix="`r prefix`" is used to reference the features (see `features.Rmd`).
+- `COMPUTEFEATCLASSES` = `r COMPUTEFEATCLASSES` controls whether the overlaps are computed (`TRUE` by default when ``r out_prefix`.tsv`` does not exist), otherwise results are read from ``r out_prefix`*.tsv`.
+
+Vignettes built using following R command:
+
+```
+prefix="`r prefix`" ; rmarkdown::render("03_features_classes.Rmd", output_file=paste0("03_features_classes_", prefix, ".html"))
+```
+
+Questions: where are the features (H3K4me3 peaks in sperm) located relative to annotated TSS, chromatin states of reference tissues (EpiMap testis, ESC...), ENCODE cCREs and repeats?
+Are the features far from TSS real H3K4me3 sites (unannotated promoters, bivalent regions, LTR promoters) or background (quiescent chromatin, young Alus)?
+
+```{r features, child="features.Rmd"}
+```
+
+
+
+# Annotations
+
+```{r annotations, results="verbatim"}
+library(data.table)
+G = paste0("/home/chuffarf/projects/datashare/genomes/", species, "/", annotation, "/", version)
+E = "/home/chuffarf/projects/datashare/epimap"
+ccre_file = "/home/chuffarf/projects/datashare/encode_ccre/GRCh38-cCREs.bed"
+chroms = paste0("chr", c(1:22, "X", "Y"))
+tmp_dir = tempdir()
+
+# RefSeq TSS: one per transcript (start of the first exon on +, end of the last exon on -), main chromosomes
+tss_file = "tss_hg38.bed"
+if (!file.exists(tss_file)) {
+  gtf = fread(file.path(G, "Annotation/Genes/genes.gtf"), header=FALSE, sep="\t", quote="")[V3 == "exon" & V1 %in% chroms]
+  gtf[, tx := sub('.*transcript_id "([^"]+)".*', "\\1", V9)]
+  t = gtf[, .(s = min(V4), e = max(V5)), by = .(chrom = V1, tx, strand = V7)]
+  t[, pos := fifelse(strand == "+", s - 1L, e - 1L)]
+  t = unique(t[, .(chrom, start = pos, end = pos + 1L, name = ".", score = ".", strand)])
+  setorder(t, chrom, start)
+  fwrite(t, tss_file, sep="\t", col.names=FALSE)
+}
+tss = fread(tss_file, header=FALSE, select=1:2, col.names=c("chrom", "pos"))
+
+# GENCODE TSS (+/- 1 kb) of protein-coding and lncRNA transcripts
+gtf = fread(file.path(G, "Annotation/Genes.gencode/genes.gtf"), header=FALSE, sep="\t", quote="")[V3 == "transcript" & V1 %in% chroms]
+gtf[, gtype := sub('.*gene_type "([^"]+)".*', "\\1", V9)]
+lnc_types = c("lincRNA", "antisense", "processed_transcript", "sense_intronic", "sense_overlapping", "3prime_overlapping_ncrna",
+              "3prime_overlapping_ncRNA", "bidirectional_promoter_lncRNA", "macro_lncRNA", "non_coding", "lncRNA")
+gtf[, cat := fifelse(gtype == "protein_coding", "pc", fifelse(gtype %in% lnc_types, "lnc", "other"))]
+gtf[, pos := fifelse(V7 == "+", V4, V5)]
+gencode = unique(gtf[cat != "other", .(chrom = V1, start = pos - 1000L, end = pos + 1000L, cat)])
+rm(gtf)
+gencode[, .N, by = cat]
+
+# hg38 blacklist v2
+bl_file = "hg38-blacklist.v2.bed.gz"
+if (!file.exists(bl_file)) download.file("https://github.com/Boyle-Lab/Blacklist/raw/master/lists/hg38-blacklist.v2.bed.gz", bl_file)
+bl = fread(bl_file, header=FALSE, select=1:3, col.names=c("chrom", "start", "end"))[, start := start + 1L]
+
+# RepeatMasker (UCSC rmsk), ENCODE cCRE v3, EpiMap 18-state ChromHMM (samples_selected.tsv)
+rmsk = fread(file.path(G, "rmsk.hg38.bed"), header=FALSE, select=c(1:5, 9), col.names=c("chrom", "start", "end", "name", "class", "family"))[chrom %in% chroms]
+rmsk[, class := sub("\\?$", "", class)]; rmsk[, family := paste0(class, "/", sub("\\?$", "", family))]
+ccre = fread(ccre_file, header=FALSE, select=c(1:3, 6), col.names=c("chrom", "start", "end", "type"))[chrom %in% chroms]
+ccre[, type1 := sub(",.*", "", type)]
+table(ccre$type1)
+smp = fread(file.path(E, "samples_selected.tsv"))
+smp[, file := file.path(E, "chromhmm18_hg38", paste0(id, "_18_CALLS_segments.bed.gz"))]
+smp = smp[file.exists(file) & file.size(file) > 10000]
+table(smp$group)
+states = c("TssA", "TssFlnk", "TssFlnkU", "TssFlnkD", "Tx", "TxWk", "EnhG1", "EnhG2", "EnhA1", "EnhA2", "EnhWk",
+           "ZNF/Rpts", "Het", "TssBiv", "EnhBiv", "ReprPC", "ReprPCWk", "Quies")
+tss_states = c("TssA", "TssFlnk", "TssFlnkU", "TssFlnkD", "TssBiv")
+enh_states = c("EnhA1", "EnhA2", "EnhG1", "EnhG2", "EnhWk", "EnhBiv")   # EnhBiv: bivalent (poised) enhancers
+genome_bp = sum(as.numeric(fread(file.path(G, "Sequence/WholeGenomeFasta/genome.fa.fai"), header=FALSE)[V1 %in% chroms, V2]))
+
+# overlap helpers; features are BED-like (0-based start), annotations are converted to 1-based closed intervals
+to1 = function(x) copy(x)[, start := start + 1L][]
+ov_ids = function(x, pp) {   # ids of features pp overlapping the intervals x (1-based)
+  x = copy(x)[, .(chrom, start, end)]; setkey(x, chrom, start, end)
+  q = copy(pp)[, .(id, chrom, start = start + 1L, end)]; setkey(q, chrom, start, end)
+  unique(foverlaps(q, x, nomatch=NULL)$id)
+}
+ov_bp = function(x, pp, by) {   # bp of the features pp in each category `by` of x (x: 1-based)
+  x = copy(x); setkey(x, chrom, start, end)
+  q = copy(pp)[, .(chrom, start = start + 1L, end)]; setkey(q, chrom, start, end)
+  o = foverlaps(q, x, nomatch=NULL)
+  o[, .(bp = sum(as.numeric(pmin(end, i.end) - pmax(start, i.start) + 1)), n_feat = uniqueN(paste(chrom, i.start))), by = by]
+}
+```
+
+
+
+# Features
+
+`feat` columns 1 to 4 are used as chromosome, start (0-based), end, name (as in `03_count.Rmd`); fold enrichment is taken from `feat$signalValue` when it exists (MACS3 peaks).
+Features on other chromosomes than chr1-22, X, Y are discarded; features overlapping the hg38 blacklist v2 are flagged and excluded from the statistics below.
+
+```{r feat_prep, results="verbatim"}
+f = data.table(chrom = as.character(feat[,1]), start = as.numeric(feat[,2]), end = as.numeric(feat[,3]), name = as.character(feat[,4]))
+f[, fe := if ("signalValue" %in% colnames(feat)) as.numeric(feat$signalValue) else NA_real_]
+has_fe = !all(is.na(f$fe))
+cat("features:", nrow(f), "\n")
+f = f[chrom %in% chroms]
+f[, id := .I]
+f[, blacklist := id %in% ov_ids(to1(bl), f)]
+cat("main chromosomes:", nrow(f), " - in blacklist:", sum(f$blacklist), "\n")
+
+# distance to the nearest RefSeq TSS (0 if the TSS is inside the feature)
+tt = copy(tss)[, `:=`(s = pos, e = pos)]; setkey(tt, chrom, s, e)
+q = copy(f)[, `:=`(s = start - 1e6, e = end + 1e6)]
+o = foverlaps(q[, .(id, start, end, chrom, s, e)], tt, by.x = c("chrom", "s", "e"), nomatch = NA)
+o[, d := fifelse(is.na(pos), 1e6, pmax(0, start - pos, pos - end))]
+f[o[, .(d = min(d)), by = id], dist_tss := i.d, on = "id"]
+f[, width := end - start]
+
+fk = f[!(blacklist)]
+sets = list(
+  "all"             = fk,
+  "TSS <=1kb"       = fk[dist_tss <= 1000],
+  "1-5kb"           = fk[dist_tss > 1000 & dist_tss <= 5000],
+  "distal >5kb"     = fk[dist_tss > 5000]
+)
+if (has_fe) {
+  dfe = median(sets[["distal >5kb"]]$fe)
+  sets[["distal, top FE"]]    = sets[["distal >5kb"]][fe >= dfe]
+  sets[["distal, bottom FE"]] = sets[["distal >5kb"]][fe <  dfe]
+}
+sets_summary = data.frame(
+  n         = sapply(sets, nrow),
+  pct       = round(100 * sapply(sets, nrow) / nrow(fk), 1),
+  median_bp = sapply(sets, function(p) median(p$width)),
+  total_Mb  = round(sapply(sets, function(p) sum(as.numeric(p$width))) / 1e6, 1),
+  median_FE = sapply(sets, function(p) if (has_fe) round(median(p$fe), 2) else NA)
+)
+sets_summary
+```
+
+```{r feat_plots, fig.height=4}
+layout(matrix(1:2, 1), respect=FALSE)
+hist(log10(fk$dist_tss + 1), breaks=60, col="grey", border="white", main=paste0(prefix, ": distance to nearest RefSeq TSS"), xlab="log10(distance + 1) (bp)")
+abline(v=log10(c(1000, 5000) + 1), lty=2, col="#eb6834")
+col_d = adjustcolor(ifelse(fk$dist_tss <= 1000, "#2a78d6", ifelse(fk$dist_tss > 5000, "#eb6834", "grey")), .3)
+if (has_fe) {
+  plot(log10(fk$fe), log10(fk$width), pch=".", col=col_d, xlab="log10(fold enrichment)", ylab="log10(width) (bp)", main=paste0(prefix, ": width vs FE"))
+} else {
+  hist(log10(fk$width), breaks=60, col="grey", border="white", main=paste0(prefix, ": width"), xlab="log10(width) (bp)")
+}
+legend("topright", c("TSS <= 1 kb", "distal > 5 kb", "1-5 kb"), col=c("#2a78d6", "#eb6834", "grey"), pch=16, bty="n", cex=.8)
+```
+
+
+
+# Chromatin states (EpiMap)
+
+EpiMap 18-state ChromHMM, hg38 (Boix *et al.*, *Nature* 2021), samples of `samples_selected.tsv`.
+Enrichment per sample, feature set and state, base-pair level: `log2(fraction of feature bp in the state / fraction of genome bp in the state)`, then averaged per tissue group.
+
+```{r chromhmm}
+chromhmm_file = paste0(out_prefix, "_chromhmm.tsv")
+if (COMPUTEFEATCLASSES) {
+  res = rbindlist(lapply(seq_len(nrow(smp)), function(j) {
+    seg = to1(fread(smp$file[j], header=FALSE, select=1:4, col.names=c("chrom", "start", "end", "state"))[chrom %in% chroms])
+    gen = seg[, .(bp_genome = sum(as.numeric(end - start + 1))), by = state][, f_genome := bp_genome / sum(bp_genome)]
+    rbindlist(lapply(names(sets), function(sn) {
+      b = ov_bp(seg, sets[[sn]], "state")[, f_feat := bp / sum(bp)]
+      x = merge(gen, b, by = "state", all.x = TRUE)
+      x[is.na(f_feat), f_feat := 0]
+      x[, `:=`(set = sn, id = smp$id[j], group = smp$group[j], label = smp$label[j], log2_enr = log2((f_feat + 1e-6) / f_genome))]
+    }))
+  }))
+  fwrite(res, chromhmm_file, sep="\t")
+}
+res = fread(chromhmm_file)
+grp_order = c("ESC", "iPSC", "ESC-derived", "testis", "ovary", "placenta", "blood", "lung", "kidney")
+res[, group := factor(group, levels = intersect(grp_order, unique(group)))]
+res[, state := factor(state, levels = states)]
+res[, set := factor(set, levels = names(sets))]
+m = res[, .(log2_enr = mean(log2_enr), f_feat = mean(f_feat)), by = .(set, group, state)]
+
+pal = colorRampPalette(c("#2a78d6", "#f2f2f2", "#eb6834"))(101)
+plot_hm = function(z, main, digits="%.1f", zlim=c(-4, 4)) {
+  zl = z; zl[] = pmax(zlim[1], pmin(zlim[2], z))   # keep dim (pmax copies attributes of its 1st arg)
+  par(mar=c(6, 13, 3, 1))
+  image(t(zl[nrow(zl):1, , drop=FALSE]), col=pal, zlim=zlim, axes=FALSE, main=main)
+  xs = seq(0, 1, length.out=ncol(z)); ys = seq(0, 1, length.out=nrow(z))
+  axis(1, at=xs, labels=colnames(z), las=2, cex.axis=.8, tick=FALSE)
+  axis(2, at=ys, labels=rev(rownames(z)), las=1, cex.axis=.8, tick=FALSE)
+  for (i in seq_len(nrow(z))) for (k in seq_len(ncol(z))) text(xs[k], ys[nrow(z) - i + 1], sprintf(digits, z[i, k]), cex=.6)
+}
+mat = function(x, row, col, val) {
+  w = dcast(x, as.formula(paste(row, "~", col)), value.var=val)
+  z = as.matrix(w[, -1, with=FALSE]); rownames(z) = as.character(w[[1]]); z
+}
+```
+
+## Feature sets x states
+
+```{r chromhmm_sets, fig.height=4.5}
+for (g in intersect(c("testis", "ESC"), levels(m$group))) {
+  plot_hm(mat(m[group == g], "set", "state", "log2_enr"), paste0(prefix, ", ", g, " (", smp[group == g, .N], " samples): log2 obs/exp bp"))
+}
+plot_hm(100 * mat(m[group == "testis"], "set", "state", "f_feat"), paste0(prefix, ", testis: % of feature bp in each state"), digits="%.0f", zlim=c(0, 80))
+```
+
+## Tissue groups x states
+
+```{r chromhmm_groups, fig.height=4.5}
+for (sn in intersect(c("all", "TSS <=1kb", "distal >5kb", "distal, top FE"), names(sets))) {
+  plot_hm(mat(m[set == sn], "group", "state", "log2_enr"), paste0(prefix, ", ", sn, " (", nrow(sets[[sn]]), "): log2 obs/exp bp"))
+}
+```
+
+
+
+# Repeats
+
+UCSC RepeatMasker hg38. Enrichment per feature set, base-pair level: `log2(fraction of feature bp in the repeat / fraction of genome bp in the repeat)`, at the class, family and element (repName) levels.
+Lambrot *et al.* (*Cell Reports* 2021) report sperm H3K4me3 peaks enriched in SINEs and low-complexity repeats and depleted in LINEs and LTRs, at the class level.
+
+```{r repeats}
+repeats_file = paste0(out_prefix, "_repeats.tsv")
+if (COMPUTEFEATCLASSES) {
+  rm1 = to1(rmsk)
+  rres = rbindlist(lapply(c("class", "family", "name"), function(by) {
+    g = rm1[, .(f_genome = sum(as.numeric(end - start + 1)) / genome_bp), by = by]
+    rbindlist(lapply(names(sets), function(sn) {
+      b = ov_bp(rm1, sets[[sn]], by)[, f_feat := bp / sum(as.numeric(sets[[sn]]$width))]
+      x = merge(g, b, by = by, all.x = TRUE)
+      x[is.na(f_feat), `:=`(f_feat = 0, n_feat = 0L, bp = 0)]
+      setnames(x, by, "rep")
+      x[, `:=`(level = by, set = sn, log2_enr = log2((f_feat + 1e-7) / f_genome))]
+    }))
+  }))
+  fam = unique(rmsk[, .(rep = name, rep_family = family)], by = "rep")
+  rres = merge(rres, fam, by = "rep", all.x = TRUE)
+  rres[level != "name", rep_family := NA]
+  fwrite(rres, repeats_file, sep="\t")
+}
+rres = fread(repeats_file)
+rres[, set := factor(set, levels = names(sets))]
+```
+
+```{r repeats_classes, fig.height=4.5, results="verbatim"}
+cl = c("SINE", "LINE", "LTR", "DNA", "Retroposon", "Satellite", "Simple_repeat", "Low_complexity")
+z = mat(rres[level == "class" & rep %in% cl], "set", "rep", "log2_enr"); z = z[, intersect(cl, colnames(z)), drop=FALSE]
+plot_hm(z, paste0(prefix, ": log2 obs/exp bp by repeat class"))
+round(100 * mat(rres[level == "class" & rep %in% cl], "set", "rep", "f_feat")[, intersect(cl, colnames(z))], 1)
+```
+
+```{r repeats_elements, results="verbatim"}
+sn = if (has_fe) "distal, top FE" else "distal >5kb"
+cat("Families,", sn, ": most enriched (>= 0.1% of feature bp)\n")
+rres[level == "family" & set == sn & f_feat >= 1e-3][order(-log2_enr)][1:15, .(rep, f_genome = round(100 * f_genome, 2), f_feat = round(100 * f_feat, 2), n_feat, log2_enr = round(log2_enr, 2))]
+cat("Elements,", sn, ": most enriched (>= 20 features)\n")
+rres[level == "name" & set == sn & n_feat >= 20][order(-log2_enr)][1:25, .(rep, rep_family, n_feat, f_feat = round(100 * f_feat, 2), log2_enr = round(log2_enr, 2))]
+```
+
+```{r repeats_young, fig.height=4.5}
+el = c("AluY", "AluYa5", "AluYb8", "AluSx", "AluJb", "LTR12C", "LTR12D", "LTR12E", "LTR1A2", "SVA_D", "MIRb", "L2a", "L1PA2")
+sns = intersect(c("TSS <=1kb", "distal >5kb", "distal, top FE", "distal, bottom FE"), names(sets))
+z = mat(rres[level == "name" & rep %in% el & set %in% sns], "rep", "set", "log2_enr")
+z = z[intersect(el, rownames(z)), intersect(sns, colnames(z)), drop=FALSE]
+cols = c("#2a78d6", "#eb6834", "#1baf7a", "#eda100")[seq_along(sns)]
+par(mar=c(5, 5, 3, 1))
+barplot(t(z), beside=TRUE, col=cols, border=NA, las=2, ylab="log2 obs/exp bp", main=paste0(prefix, ": young Alu, LTR12, SVA vs older repeats"), cex.names=.8)
+abline(h=0)
+legend("topright", sns, fill=cols, border=NA, bty="n", cex=.8)
+```
+
+## Age of the transposable elements
+
+UCSC RepeatMasker table with the divergence of each copy from its consensus (`rmsk.txt.gz`, `milliDiv` / 10 = % of substitutions): a proxy of the age of the copy.
+Transposable elements (TE: SINE, LINE, LTR, DNA, Retroposon) are split in four age groups: `<=5%` (young: L1HS, L1PA2-3, AluYa5, AluYb8, part of AluY and SVA_D), `5-10%` (AluY, LTR12, L1PA5-8), `10-20%` (AluS, AluJ, THE1B, MER41) and `>20%` (old: MIR, L2, most DNA transposons).
+Enrichment per feature set, base-pair level, `log2(fraction of feature bp / fraction of genome bp)`, by TE class x age group.
+The overlaps of each feature with the repeats (class, family, element, divergence, age group, bp) are written in `r paste0(out_prefix, "_rmsk.tsv")` and used by `04_der_classes.Rmd`.
+
+```{r te_age, fig.height=4.5, results="verbatim"}
+rmsk_div_file = "rmsk_hg38.txt.gz"
+if (!file.exists(rmsk_div_file)) download.file("https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/rmsk.txt.gz", rmsk_div_file)
+te_classes = c("SINE", "LINE", "LTR", "DNA", "Retroposon")
+age_levels = c("<=5%", "5-10%", "10-20%", ">20%")
+rd = fread(rmsk_div_file, header=FALSE, select=c(3, 6:8, 11:13), col.names=c("div", "chrom", "start", "end", "name", "class", "family"))[chrom %in% chroms]
+rd[, `:=`(start = start + 1L, div = div / 10, class = sub("\\?$", "", class), family = sub("\\?$", "", family))]
+rd[, age := fifelse(class %in% te_classes, as.character(cut(div, c(-Inf, 5, 10, 20, Inf), age_levels)), NA_character_)]
+rd[, class_age := fifelse(is.na(age), NA_character_, paste(class, age))]
+print(rd[class %in% te_classes, .(copies = .N, median_div = median(div)), by = .(class, age)][order(class, match(age, age_levels))])
+# bp-level enrichment of the feature sets by TE class x age group
+rte = rd[!is.na(class_age)]
+g = rte[, .(f_genome = sum(as.numeric(end - start + 1)) / genome_bp), by = class_age]
+age_enr = rbindlist(lapply(names(sets), function(sn) {
+  b = ov_bp(rte, sets[[sn]], "class_age")[, f_feat := bp / sum(as.numeric(sets[[sn]]$width))]
+  x = merge(g, b, by = "class_age", all.x = TRUE)
+  x[is.na(f_feat), `:=`(f_feat = 0, bp = 0, n_feat = 0L)]
+  x[, `:=`(set = sn, log2_enr = log2((f_feat + 1e-7) / f_genome))]
+}))
+lv = as.vector(outer(te_classes, age_levels, paste)); lv = lv[order(match(sub(" .*", "", lv), te_classes))]
+z = mat(age_enr, "set", "class_age", "log2_enr"); z = z[intersect(names(sets), rownames(z)), intersect(lv, colnames(z)), drop=FALSE]
+layout(1, respect=TRUE)
+plot_hm(z, paste0(prefix, ": log2 obs/exp bp by TE class x divergence"))
+round(z, 2)
+# overlaps of each feature with the repeats (>= 1 bp), for 04_der_classes.Rmd
+rmsk_feat_file = paste0(out_prefix, "_rmsk.tsv")
+if (!file.exists(rmsk_feat_file)) {
+  x = copy(rd)[, rid := .I]; setkey(x, chrom, start, end)
+  q = fk[, .(name, chrom, start = start + 1L, end)]; setkey(q, chrom, start, end)
+  o = foverlaps(q, x, nomatch=NULL)
+  o[, bp := pmin(end, i.end) - pmax(start, i.start) + 1L]
+  fwrite(o[, .(name = i.name, rep = name, class, family, div, age, bp)], rmsk_feat_file, sep="\t")   # i.name: feature, name: repeat
+}
+ro = fread(rmsk_feat_file, quote="")
+cat("feature x repeat overlaps:", nrow(ro), "- features overlapping a repeat:", uniqueN(ro$name), "/", nrow(fk), "\n")
+```
+
+
+
+# Feature classes
+
+Each feature is assigned to the first matching class:
+
+1. RefSeq TSS (<= 1 kb);
+2. GENCODE protein-coding alternative TSS (<= 1 kb);
+3. GENCODE lncRNA TSS (<= 1 kb);
+4. ENCODE cCRE promoter-like (PLS) or DNase-H3K4me3;
+5. EpiMap TSS-like state (TssA, TssFlnk, TssBiv) in testis or ESC;
+6. EpiMap enhancer state (EnhA, EnhG, EnhWk, EnhBiv) in testis or ESC;
+7. ENCODE cCRE enhancer-like (pELS, dELS) only;
+8. ENCODE cCRE CTCF-only;
+9. ERV1 LTR or SVA;
+10. AluY;
+11. none.
+
+Annotations are also tested on the features > 1 kb from a RefSeq TSS against the same features randomly shuffled on the same chromosome (`bedtools shuffle -chrom -excl blacklist -seed 42`).
+
+```{r classes, results="verbatim"}
+classes_file = paste0(out_prefix, ".tsv")
+seg_te = rbindlist(lapply(which(smp$group %in% c("testis", "ESC")), function(j) {
+  to1(fread(smp$file[j], header=FALSE, select=1:4, col.names=c("chrom", "start", "end", "state"))[state %in% c(tss_states, enh_states)])[, group := smp$group[j]]
+}))
+rm1 = to1(rmsk); cc1 = to1(ccre)
+flags = function(pp) {
+  fl = function(x) pp$id %in% ov_ids(x, pp)
+  data.table(id = pp$id,
+    ccre_pls_k4 = fl(cc1[type1 %in% c("PLS", "DNase-H3K4me3")]),
+    ccre_els    = fl(cc1[type1 %in% c("pELS", "dELS")]),
+    ccre_ctcf   = fl(cc1[type1 == "CTCF-only"]),
+    tss_testis  = fl(seg_te[group == "testis" & state %in% tss_states]),
+    tss_esc     = fl(seg_te[group == "ESC" & state %in% tss_states]),
+    enh_testis  = fl(seg_te[group == "testis" & state %in% enh_states]),
+    enh_esc     = fl(seg_te[group == "ESC" & state %in% enh_states]),
+    enhbiv      = fl(seg_te[state == "EnhBiv"]),
+    erv1_sva    = fl(rm1[family %in% c("LTR/ERV1", "Retroposon/SVA")]),
+    ltr12       = fl(rm1[grepl("^LTR12", name)]),
+    aluy        = fl(rm1[grepl("^AluY", name)]))
+}
+if (COMPUTEFEATCLASSES) {
+  fc = copy(fk)
+  fc[, gencode_pc := id %in% ov_ids(gencode[cat == "pc"], fc)]
+  fc[, gencode_lnc := id %in% ov_ids(gencode[cat == "lnc"], fc)]
+  fc = merge(fc, flags(fc), by = "id")
+  fc[, class := fifelse(dist_tss <= 1000, "01 RefSeq TSS",
+               fifelse(gencode_pc, "02 GENCODE protein-coding alt TSS",
+               fifelse(gencode_lnc, "03 GENCODE lncRNA TSS",
+               fifelse(ccre_pls_k4, "04 cCRE PLS / DNase-H3K4me3",
+               fifelse(tss_testis | tss_esc, "05 EpiMap TSS-like (testis or ESC)",
+               fifelse(enh_testis | enh_esc, "06 EpiMap enhancer (testis or ESC)",
+               fifelse(ccre_els, "07 cCRE enhancer-like only",
+               fifelse(ccre_ctcf, "08 cCRE CTCF-only",
+               fifelse(erv1_sva, "09 ERV1 LTR/SVA",
+               fifelse(aluy, "10 AluY", "11 none"))))))))))]
+  # shuffled control: features > 1 kb from a RefSeq TSS
+  nd = fc[dist_tss > 1000]
+  fwrite(nd[, .(chrom, start, end, id)], file.path(tmp_dir, "nd.bed"), sep="\t", col.names=FALSE)
+  fwrite(data.table(chroms, as.numeric(fread(file.path(G, "Sequence/WholeGenomeFasta/genome.fa.fai"), header=FALSE)[match(chroms, V1), V2])), file.path(tmp_dir, "genome.txt"), sep="\t", col.names=FALSE)
+  fwrite(bl[, .(chrom, start - 1L, end)], file.path(tmp_dir, "bl.bed"), sep="\t", col.names=FALSE)
+  system(paste0("bedtools shuffle -i ", tmp_dir, "/nd.bed -g ", tmp_dir, "/genome.txt -chrom -excl ", tmp_dir, "/bl.bed -seed 42 > ", tmp_dir, "/nd_shuf.bed"))
+  sh = fread(file.path(tmp_dir, "nd_shuf.bed"), header=FALSE, col.names=c("chrom", "start", "end", "id"))
+  shf = flags(sh)
+  ndf = fc[dist_tss > 1000, colnames(shf), with=FALSE]
+  shuffled = data.table(annotation = setdiff(colnames(shf), "id"))
+  shuffled[, `:=`(n_obs = sapply(annotation, function(k) sum(ndf[[k]])), pct_obs = sapply(annotation, function(k) round(100 * mean(ndf[[k]]), 1)),
+                  pct_shuffled = sapply(annotation, function(k) round(100 * mean(shf[[k]]), 1)))]
+  shuffled[, ratio := round(pct_obs / pct_shuffled, 1)]
+  fwrite(shuffled, paste0(out_prefix, "_shuffled.tsv"), sep="\t")
+  fwrite(fc[, .(chrom, start, end, name, fe, dist_tss, width, class, gencode_pc, gencode_lnc, ccre_pls_k4, ccre_els, ccre_ctcf,
+                tss_testis, tss_esc, enh_testis, enh_esc, enhbiv, erv1_sva, ltr12, aluy)], classes_file, sep="\t")
+}
+fc = fread(classes_file)
+shuffled = fread(paste0(out_prefix, "_shuffled.tsv"))
+cat("Features > 1 kb from a RefSeq TSS:", sum(fc$dist_tss > 1000), "- observed vs shuffled (% of features overlapping):\n")
+shuffled
+cat("\nFeature classes (% ERV1/SVA, AluY, TSS-like, EnhBiv: % of the class overlapping them):\n")
+fc_summary = fc[, .(n = .N, median_FE = if (has_fe) round(median(fe), 2) else NA_real_, median_bp = as.numeric(median(width)),
+  erv1_sva = round(100 * mean(erv1_sva), 1), aluy = round(100 * mean(aluy), 1),
+  tss_testis = round(100 * mean(tss_testis), 1), tss_esc = round(100 * mean(tss_esc), 1), enhbiv = round(100 * mean(enhbiv), 1)), by = class][order(class)]
+fc_summary[, pct := round(100 * n / sum(n), 1)]
+fc_summary
+```
+
+```{r classes_plot, fig.height=4.5}
+cols = c(rep("#2a78d6", 3), "#4f95e0", "#7fb2ea", "#1baf7a", "#8fd8bb", "#cccccc", "#eda100", "#e87ba4", "#888888")
+par(mar=c(4, 17, 3, 1))
+b = barplot(rev(fc_summary$pct), names.arg=rev(fc_summary$class), horiz=TRUE, las=1, col=rev(cols[seq_len(nrow(fc_summary))]), border=NA,
+  xlab="% of features", main=paste0(prefix, ": feature classes (", nrow(fc), " features)"), cex.names=.75, xlim=c(0, max(fc_summary$pct) * 1.15))
+text(rev(fc_summary$pct), b, paste0(rev(fc_summary$pct), "%"), pos=4, cex=.7)
+```
+
+
+
+# Genes and GO terms of the features
+
+Each feature is linked to the gene of its nearest RefSeq TSS (`genes.gtf`, gene symbol), and genes are annotated with GO Biological Process terms (`org.Hs.eg.db`, with descendant terms, `GOALL`).
+Both tables are used by `04_der_classes.Rmd` (GO enrichment of the DER genes): ``r out_prefix`_genes.tsv`` and ``r out_prefix`_go_bp.tsv``.
+
+Background: which genes carry a feature at their TSS (<= 1 kb)? GO BP terms of 15 to 500 genes, hypergeometric test (enrichment and depletion), Benjamini-Hochberg:
+
+- genes with a feature vs. all RefSeq genes annotated in GO BP;
+- genes with the strongest features (top quartile of fold enrichment) vs. genes with a feature;
+- genes with the weakest features (bottom quartile) vs. genes with a feature.
+
+```{r genes_go, results="verbatim"}
+genes_file = paste0(out_prefix, "_genes.tsv")
+go_file = paste0(out_prefix, "_go_bp.tsv")
+if (!file.exists(genes_file) | !file.exists(go_file)) {
+  # RefSeq TSS with gene symbol: one per transcript
+  gtf = fread(file.path(G, "Annotation/Genes/genes.gtf"), header=FALSE, sep="\t", quote="")[V3 == "exon" & V1 %in% chroms]
+  gtf[, `:=`(tx = sub('.*transcript_id "([^"]+)".*', "\\1", V9), gene = sub('.*gene_name "([^"]+)".*', "\\1", V9))]
+  tg = gtf[, .(chrom = V1[1], strand = V7[1], s = min(V4), e = max(V5)), by = .(tx, gene)]
+  rm(gtf)
+  tg[, pos := fifelse(strand == "+", s, e)]
+  # nearest TSS gene of each feature (same distance as dist_tss)
+  tt = unique(tg[, .(chrom, pos, gene)])[, `:=`(s = pos, e = pos)]; setkey(tt, chrom, s, e)
+  q = copy(fk)[, `:=`(s = start - 1e6, e = end + 1e6)]
+  o = foverlaps(q[, .(id, name, start, end, chrom, s, e)], tt, by.x = c("chrom", "s", "e"), nomatch = NULL)
+  o[, d := pmax(0, start - pos, pos - end)]
+  fg = o[order(id, d, gene)][, .SD[1], by = id][, .(name, gene, dist_gene = d)]
+  fwrite(fg, genes_file, sep="\t")
+  # GO BP of the RefSeq genes (terms of 10 to 1000 genes)
+  sym = unique(tg$gene)
+  eg = suppressMessages(AnnotationDbi::select(org.Hs.eg.db::org.Hs.eg.db, sym, "ENTREZID", "SYMBOL"))
+  eg = eg[!is.na(eg$ENTREZID), ]
+  ga = suppressMessages(AnnotationDbi::select(org.Hs.eg.db::org.Hs.eg.db, unique(eg$ENTREZID), "GOALL", "ENTREZID"))
+  ga = data.table(ga)[ONTOLOGYALL == "BP" & !is.na(GOALL)]
+  ga[, gene := eg$SYMBOL[match(ENTREZID, eg$ENTREZID)]]
+  ga = unique(ga[, .(gene, go = GOALL)])
+  ga[, size := .N, by = go]
+  ga = ga[size >= 10 & size <= 1000]
+  tm = suppressMessages(AnnotationDbi::select(GO.db::GO.db, unique(ga$go), "TERM", "GOID"))
+  ga[, term := tm$TERM[match(go, tm$GOID)]]
+  fwrite(ga[, .(gene, go, term)], go_file, sep="\t")
+}
+fg = fread(genes_file)
+ga = fread(go_file, quote="")
+cat("features linked to a gene:", nrow(fg), "- genes:", uniqueN(fg$gene), "- GO BP terms:", uniqueN(ga$go), "- genes in GO BP:", uniqueN(ga$gene), "\n")
+
+# gene level: strongest feature at the TSS (<= 1 kb) of each gene
+fgk = merge(fg[dist_gene <= 1000], fk[, .(name, fe)], by = "name")
+pk = fgk[, .(fe = max(fe)), by = gene]
+univ = unique(ga$gene)
+go_hyper = function(sel, U, label) {
+  sel = intersect(sel, U)
+  gs = split(ga$gene[ga$gene %in% U], ga$go[ga$gene %in% U])
+  gs = gs[lengths(gs) >= 15 & lengths(gs) <= 500]
+  m = lengths(gs); o = sapply(gs, function(x) sum(x %in% sel))
+  r = data.table(go = names(gs), term = ga$term[match(names(gs), ga$go)], size = m, obs = o, exp = round(length(sel) * m / length(U), 1))
+  r[, ratio := round(obs / pmax(exp, .1), 2)]
+  r[, p_up := phyper(obs - 1, size, length(U) - size, length(sel), lower.tail = FALSE)][, p_dn := phyper(obs, size, length(U) - size, length(sel))]
+  r[, padj_up := p.adjust(p_up, "BH")][, padj_dn := p.adjust(p_dn, "BH")][, set := label]
+  cat("\n=====", label, ": set", length(sel), "/ universe", length(U), "- terms enriched (padj < 0.05):", sum(r$padj_up < .05), "- depleted:", sum(r$padj_dn < .05), "\n")
+  cat("-- enriched\n"); print(head(r[order(p_up), .(term = substr(term, 1, 60), size, obs, exp, ratio, padj_up = signif(padj_up, 2))], 15))
+  cat("-- depleted\n"); print(head(r[order(p_dn), .(term = substr(term, 1, 60), size, obs, exp, ratio, padj_dn = signif(padj_dn, 2))], 10))
+  r
+}
+go_bg = list(go_hyper(pk$gene, univ, "with feature vs all genes"))
+if (has_fe) {
+  pu = pk[gene %in% univ]
+  go_bg[[2]] = go_hyper(pu[fe >= quantile(fe, .75)]$gene, pu$gene, "strongest features (top 25% FE) vs genes with feature")
+  go_bg[[3]] = go_hyper(pu[fe <= quantile(fe, .25)]$gene, pu$gene, "weakest features (bottom 25% FE) vs genes with feature")
+}
+fwrite(rbindlist(go_bg), paste0(out_prefix, "_go_background.tsv"), sep="\t")
+```
+
+
+
+# Annotations for the enrichment tests of 04_der_classes.Rmd
+
+Per feature, at its center: the cytoband (UCSC `cytoBand`, hg38) and its Giemsa stain, and the 18-state ChromHMM state in ESC, placenta and testis (EpiMap samples of `samples_selected.tsv`; majority state over the samples of the tissue, ties broken in the order of the states).
+Genome reference of each category, for the comparison of the features with the genome in `04_der_classes.Rmd`: bp of each cytoband and stain, mean fraction of the genome in each state over the samples of the tissue, bp of each repeat class, family and subfamily (UCSC RepeatMasker, as in ``r out_prefix`_rmsk.tsv``).
+Written in ``r out_prefix`_annot.tsv`` (one line per feature) and ``r out_prefix`_genome.tsv`` (one line per annotation and category).
+
+```{r annot_der, results="verbatim"}
+annot_file = paste0(out_prefix, "_annot.tsv")
+genome_file = paste0(out_prefix, "_genome.tsv")
+annot_tissues = c("ESC", "placenta", "testis")
+if (!file.exists(annot_file) | !file.exists(genome_file)) {
+  cyto_file = "cytoBand_hg38.txt.gz"
+  if (!file.exists(cyto_file)) download.file("https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/cytoBand.txt.gz", cyto_file)
+  cyto = fread(cyto_file, header=FALSE, col.names=c("chrom", "start", "end", "band", "stain"))[chrom %in% chroms]
+  cyto[, band := paste0(sub("^chr", "", chrom), band)]
+  cy1 = to1(cyto)
+  gbp = genome_bp   # main chromosomes (genome_bp is also a column name below)
+  # feature centers, 1-based points; category of the segment (non-overlapping) containing the center
+  ctr = fk[, .(name, chrom, start = floor((start + end) / 2) + 1, end = floor((start + end) / 2) + 1)]; setkey(ctr, chrom, start, end)
+  at_center = function(x, cols) {x = copy(x)[, c("chrom", "start", "end", cols), with=FALSE]; setkey(x, chrom, start, end)
+    o = foverlaps(ctr, x, nomatch=NA); o = o[!duplicated(name)]; o[match(fk$name, name), cols, with=FALSE]}
+  an = data.table(name = fk$name, at_center(cy1, c("band", "stain")))
+  setnames(an, c("band", "stain"), c("cytoband", "stain"))
+  gen = rbind(cy1[, .(annotation = "cytoband", genome_bp = sum(as.numeric(end - start + 1))), by = .(category = band)],
+              cy1[, .(annotation = "stain", genome_bp = sum(as.numeric(end - start + 1))), by = .(category = stain)])
+  gen[, genome_frac := genome_bp / gbp]
+  # ChromHMM: state at the center in each sample of the tissue, then majority state
+  for (tis in annot_tissues) {
+    js = which(smp$group == tis)
+    st = sapply(js, function(j) at_center(to1(fread(smp$file[j], header=FALSE, select=1:4, col.names=c("chrom", "start", "end", "state"))[chrom %in% chroms]), "state")$state)
+    cnt = sapply(states, function(s) rowSums(st == s, na.rm=TRUE))
+    an[[paste0("chromhmm_", tis)]] = ifelse(rowSums(cnt) == 0, NA_character_, states[max.col(cnt, ties.method="first")])
+    gf = rbindlist(lapply(js, function(j) {seg = fread(smp$file[j], header=FALSE, select=1:4, col.names=c("chrom", "start", "end", "state"))[chrom %in% chroms]
+      seg[, .(bp = sum(as.numeric(end - start))), by = state][, frac := bp / sum(bp)]}))
+    gen = rbind(gen, gf[, .(annotation = paste0("chromhmm_", tis), genome_bp = mean(bp), genome_frac = mean(frac)), by = .(category = state)])
+    cat(tis, ":", length(js), "samples\n")
+  }
+  # repeats (same table as the feature x repeat overlaps): class, family (class/family) and subfamily (repName)
+  rg = rd[, .(class, family = paste0(class, "/", family), subfamily = name, bp = as.numeric(end - start + 1))]
+  gen = rbind(gen, rbindlist(lapply(c("class", "family", "subfamily"), function(lv) rg[, .(annotation = paste0("rmsk_", lv), genome_bp = sum(bp)), by = .(category = get(lv))]))[, genome_frac := genome_bp / gbp], fill = TRUE)
+  fwrite(an, annot_file, sep="\t")
+  fwrite(gen, genome_file, sep="\t")
+}
+an = fread(annot_file)
+gen = fread(genome_file)
+cat("features annotated:", nrow(an), "- categories per annotation:\n"); print(gen[, .N, by = annotation])
+print(an[, lapply(.SD, function(x) round(100 * mean(is.na(x)), 2)), .SDcols = -1])   # % of features without category
+```
+
+
+
+# Material and Methods
+
+Features (`prefix` = `r prefix`, see `features.Rmd`) on chr1-22, X, Y and outside the hg38 blacklist v2 (Amemiya *et al.*, *Sci Rep* 2019) were annotated with the distance to the nearest RefSeq TSS.
+Chromatin states were taken from the EpiMap 18-state ChromHMM calls (hg38, Boix *et al.*, *Nature* 2021) for `r nrow(smp)` samples, and repeats from the UCSC RepeatMasker track (hg38);
+for each feature set, enrichment was computed at the base-pair level as `log2(fraction of feature bp in the annotation / fraction of genome bp in the annotation)` (`data.table::foverlaps`), averaged per tissue group for chromatin states.
+Each feature was then assigned to a hierarchical class using RefSeq and GENCODE TSS (+/- 1 kb, protein-coding and lncRNA transcripts), ENCODE cCRE v3, EpiMap TSS-like and enhancer states in testis and ESC, and ERV1 LTR, SVA and AluY repeats;
+overlaps of features > 1 kb from a RefSeq TSS were compared with the same features shuffled on the same chromosome outside the blacklist (`bedtools shuffle`).
+Each feature was linked to the gene of its nearest RefSeq TSS, and genes were annotated with GO Biological Process terms (`org.Hs.eg.db`, including descendant terms).
+GO terms of 15 to 500 genes were tested for enrichment and depletion (hypergeometric test, Benjamini-Hochberg) among genes with a feature within 1 kb of their TSS vs. all RefSeq genes annotated in GO, and among genes with the strongest or weakest features (top or bottom quartile of fold enrichment) vs. all genes with a feature.
+The age of the transposable elements was approximated by the divergence of each copy from its consensus (UCSC RepeatMasker table, `milliDiv`), in four groups (<= 5%, 5-10%, 10-20%, > 20%).
+For the enrichment tests of the differential features (`04_der_classes.Rmd`), each feature was assigned, at its center, to a cytoband and Giemsa stain (UCSC `cytoBand`, hg38) and to the majority 18-state ChromHMM state of the ESC, placenta and testis samples; the genome fraction of each category (cytoband, stain, state averaged over the samples of the tissue, repeat class, family and subfamily) was recorded as reference.
+Results are in ``r out_prefix`.tsv`` (one line per feature), ``r out_prefix`_annot.tsv``, ``r out_prefix`_genome.tsv``, ``r out_prefix`_chromhmm.tsv``, ``r out_prefix`_repeats.tsv``, ``r out_prefix`_rmsk.tsv`` (feature x repeat overlaps), ``r out_prefix`_shuffled.tsv``, ``r out_prefix`_genes.tsv``, ``r out_prefix`_go_bp.tsv`` and ``r out_prefix`_go_background.tsv``.
+
+```{r results="verbatim"}
+COMPUTEFEATCLASSES = FALSE
+sessionInfo()
+```
