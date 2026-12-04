@@ -21,32 +21,7 @@ exec(open("config").read())
 # on DRAC
 # snakemake -k -s 04_differential_analysis.py --jobs 50 --cluster "sbatch --account=def-trasler --time=6:0:0 --mem-per-cpu=3G --nodes=1 --ntasks=1 --cpus-per-task={threads} " --latency-wait 60 -pn
 
-prefixes        = ["peaks5", "peaks10", "peaks25"]
-prefixes        = ["peaks5", "peaks10", "peaks25", "peaks50"]
-# prefixes        = ["peaks5"]
-model_func_names = ["deseq2", "deseq2gcapctiles1000"]   # positional pipeline (count -> da -> combp -> models)
-# model_func_names = ["deseq2"]   # positional pipeline (count -> da -> combp -> models)
-models = [
-  "group+family",                              
-  "group+family+LF1",                                      
-  # "group+family+LF1+LF2",                                  
-  # "group+family+LF1+LF2+LF3",                              
-  # "status",                    
-  # "status+LF1",                
-  # "status+LF1+LF2",            
-  # "status+LF1+LF2+LF3",        
-  # "status+LF1+LF2+LF3+LF4",    
-  # "status+LF1+LF2+LF3+LF4+LF5",
-  # "status+study+experimenter",                              
-  # "status+study+experimenter+LF1",                              
-  # "status+study+experimenter+LF1+LF2",                              
-  # "status+study+experimenter+LF1+LF2+LF3",                              
-  # "status+study+experimenter+LF1+LF2+LF3+LF4",                              
-  # "status+study+experimenter+LF1+LF2+LF3+LF4+LF5",                              
-]
-pval_threshs = ["0.05", "0.01", "0.001", "0.0001"]
-pval_threshs = ["0.05", "0.01"]
-# pval_threshs = ["0.05"]
+include: "04_differential_analysis_sa.py"   # prefixes, model_func_names, models, pval_threshs, count
 lf_k         = 10        # latent factors written by 04_da.Rmd (lf_k, default 10): the formulas can use LF1..LF<lf_k>
 
 ewas     = ["ewas4combp_"+gse+"_"+prefix+"_"+model_func_name+"_~"+model+".bed"                      for prefix in prefixes for model in models for model_func_name in model_func_names]
@@ -103,7 +78,7 @@ rule count:
       tss_ratio  = "e_tss_ratio_{prefix}.rds",
       pf         = "datashare/"+gse+"/pf_{prefix}.rds",
     threads: 32
-    shell: env + render("03_count.Rmd", 'COUNT = FALSE; prefix = "{wildcards.prefix}";', "{output.html}")
+    shell: env + render("03_count.Rmd", 'COUNT = '+count+'; prefix = "{wildcards.prefix}";', "{output.html}")
 
 fc_outputs = ["", "_annot", "_genome", "_genes", "_go_bp", "_go_background", "_rmsk", "_repeats", "_chromhmm", "_shuffled"]
 rule features_classes:
@@ -120,20 +95,22 @@ rule features_classes:
     threads: 4
     shell: env + render("04_features_classes.Rmd", 'gse = "'+gse+'"; prefix = "{wildcards.prefix}"; COMPUTEFEATCLASSES = TRUE;', "{output.html}")
 
-# tiles of the gcapc mixture: raw_counts_<tile_prefix>.rds and pf_<tile_prefix>.rds if 03_count.Rmd exported them, else the featureCounts table
-#   <tile_prefix>_count.txt (same order as in 04_gcapc.Rmd; no rule: counting the tiles is long, run 03_count.Rmd by hand)
+# tiles of the gcapc mixture, in this order: raw_counts_<tile_prefix>.rds and pf_<tile_prefix>.rds if 03_count.Rmd exported them,
+#   else the featureCounts table <tile_prefix>_count.txt if it is there (same order as in 04_gcapc.Rmd),
+#   else raw_counts_<tile_prefix>.rds and pf_<tile_prefix>.rds made by rule count (dependency: the tiles are counted first, long)
 def gcapc_inputs(wildcards):
   tile_rds = "datashare/"+gse+"/raw_counts_"+wildcards.tile_prefix+".rds"
+  tile_txt = wildcards.tile_prefix+"_count.txt"
   ret = {
     "rmd":        "04_gcapc.Rmd",
     "raw_counts": "datashare/"+gse+"/raw_counts_"+wildcards.prefix+".rds",
     "pf":         "datashare/"+gse+"/pf_"+wildcards.prefix+".rds",
   }
-  if os.path.exists(tile_rds):
+  if os.path.exists(tile_rds) or not os.path.exists(tile_txt):
     ret["tiles"]    = tile_rds
     ret["tiles_pf"] = "datashare/"+gse+"/pf_"+wildcards.tile_prefix+".rds"
   else:
-    ret["tiles"]    = wildcards.tile_prefix+"_count.txt"
+    ret["tiles"]    = tile_txt
   return ret
 
 rule gcapc:
