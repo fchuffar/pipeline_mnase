@@ -22,7 +22,7 @@ factoi = c()
 MultiQC metrics (`multiqc_notrim_data/`, written by `02_align_fastq_files.py`), one value per sample, columns `mqc_*`:
 
 - bowtie2 alignment of the BAM of `e$bam` (`multiqc_bowtie2.txt`): total pairs (or reads), overall alignment rate, % pairs aligned once / several times / not concordantly;
-- FastQC of the raw fastq (`multiqc_general_stats.txt`): number of sequences (R1), % duplicates, % GC and mean read length (mean of R1 and R2 if PE).
+- FastQC of the raw fastq (`multiqc_general_stats.txt`, rows `<sample>_R1` or `<sample>_trimno_R1`): number of sequences (R1), % duplicates, % GC and mean read length (mean of R1 and R2 if PE).
 
 ```{r multiqc}
 mqc_dir = "multiqc_notrim_data"
@@ -44,13 +44,14 @@ if (file.exists(file.path(mqc_dir, "multiqc_general_stats.txt"))) {
   # FastQC: one row per fastq, <sample>_R1 (and <sample>_R2 if PE)
   gs = read.table(file.path(mqc_dir, "multiqc_general_stats.txt"), sep = "\t", header = TRUE, check.names = FALSE, quote = "", comment.char = "")
   gs = gs[grepl("_R[12]$", gs$Sample), ]
-  gs$gsm = sub("_R[12]$", "", gs$Sample)
+  gs$gsm = sub("(_trim[^_]*)?_R[12]$", "", gs$Sample)   # <sample>_R1 or <sample>_trimno_R1 (raw fastq named <sample>_trimno_R1.fastq.gz)
   r1 = gs[grepl("_R1$", gs$Sample), ]; r1 = r1[match(e$gsm, r1$gsm), ]
   fq_mean = function(col) {x = tapply(gs[[col]], gs$gsm, mean, na.rm = TRUE); as.vector(x[e$gsm])}
   e$mqc_fq_total   = round(r1[["fastqc-total_sequences"]] * 1e6)   # general stats: millions of sequences
   if (file.exists(file.path(mqc_dir, "multiqc_fastqc.txt"))) {      # exact number of sequences
     fq = read.table(file.path(mqc_dir, "multiqc_fastqc.txt"), sep = "\t", header = TRUE, check.names = FALSE, quote = "", comment.char = "")
-    e$mqc_fq_total = fq[["Total Sequences"]][match(paste0(e$gsm, "_R1"), fq$Sample)]
+    fq = fq[grepl("_R1$", fq$Sample), ]
+    e$mqc_fq_total = fq[["Total Sequences"]][match(e$gsm, sub("(_trim[^_]*)?_R1$", "", fq$Sample))]
   }
   e$mqc_fq_pct_dup = fq_mean("fastqc-percent_duplicates")
   e$mqc_fq_pct_gc  = fq_mean("fastqc-percent_gc")
@@ -65,6 +66,29 @@ if (any(grepl("^mqc_", colnames(e)))) {
 ```{r exp_grp, fig.width=12, fig.height=6}
 if (file.exists("exp_grp.R")) {
   source("exp_grp.R")
+}
+```
+
+Latent factors written by `04_da.Rmd` (section "Latent factors", `lfmm::lfmm_ridge`): `e_LF<i>_<prefix>_<model_func_name>_<model_formula>_lfmm.rds`
+(one file per factor, vector named by sample, scaled), estimated on the samples of the model, the terms of `model_formula` being the variables of interest.
+They are read for the current `prefix` and `model_func_name`, from the `model_formula` without its `LF<i>` terms (the model the factors come from:
+`~XXX+LF1+LF2` reads the factors of `~XXX`), and added as columns `LF1`, `LF2`, ... of `e`, to be used as covariates (`~...+LF1+LF2`).
+The model the factors come from has to be run first (dependency declared in `04_differential_analysis.py`, `da_inputs`).
+Stops if the formula uses `LF<i>` terms whose files are not found.
+
+```{r latent_factors_load, results="verbatim"}
+if (exists("prefix") && exists("model_func_name") && exists("model_formula")) {
+  tmp_src = gsub("\\+LF[0-9]+", "", model_formula)
+  for (tmp_i in seq_len(100)) {
+    tmp_file = paste0("e_LF", tmp_i, "_", prefix, "_", model_func_name, "_", tmp_src, "_lfmm.rds")
+    if (!file.exists(tmp_file)) break
+    tmp_val = readRDS(tmp_file)
+    e[[paste0("LF", tmp_i)]] = as.numeric(tmp_val[rownames(e)])
+  }
+  tmp_lf = regmatches(model_formula, gregexpr("LF[0-9]+", model_formula))[[1]]
+  if (!all(tmp_lf %in% colnames(e))) stop(paste0("latent factors of the formula not found: ", paste(setdiff(tmp_lf, colnames(e)), collapse = ", "),
+    " (e_LF<i>_", prefix, "_", model_func_name, "_", tmp_src, "_lfmm.rds)"))
+  if (length(tmp_lf)) print(paste0("latent factors loaded from ~", sub("^~", "", tmp_src), ": ", paste(tmp_lf, collapse = ", ")))
 }
 ```
 

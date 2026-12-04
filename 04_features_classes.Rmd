@@ -26,7 +26,7 @@ if (!exists("COMPUTEFEATCLASSES")) {COMPUTEFEATCLASSES = !file.exists(paste0(out
 Vignettes built using following R command:
 
 ```
-prefix="`r prefix`" ; rmarkdown::render("03_features_classes.Rmd", output_file=paste0("03_features_classes_", prefix, ".html"))
+prefix="`r prefix`" ; rmarkdown::render("04_features_classes.Rmd", output_file=paste0("04_features_classes_", prefix, ".html"))
 ```
 
 Questions: where are the features (H3K4me3 peaks in sperm) located relative to annotated TSS, chromatin states of reference tissues (EpiMap testis, ESC...), ENCODE cCREs and repeats?
@@ -291,7 +291,7 @@ legend("topright", sns, fill=cols, border=NA, bty="n", cex=.8)
 UCSC RepeatMasker table with the divergence of each copy from its consensus (`rmsk.txt.gz`, `milliDiv` / 10 = % of substitutions): a proxy of the age of the copy.
 Transposable elements (TE: SINE, LINE, LTR, DNA, Retroposon) are split in four age groups: `<=5%` (young: L1HS, L1PA2-3, AluYa5, AluYb8, part of AluY and SVA_D), `5-10%` (AluY, LTR12, L1PA5-8), `10-20%` (AluS, AluJ, THE1B, MER41) and `>20%` (old: MIR, L2, most DNA transposons).
 Enrichment per feature set, base-pair level, `log2(fraction of feature bp / fraction of genome bp)`, by TE class x age group.
-The overlaps of each feature with the repeats (class, family, element, divergence, age group, bp) are written in `r paste0(out_prefix, "_rmsk.tsv")` and used by `04_der_classes.Rmd`.
+The overlaps of each feature with the repeats (class, family, element, divergence, age group, bp) are written in `r paste0(out_prefix, "_rmsk.tsv")` and used by `04_combp.Rmd` (enrichment section).
 
 ```{r te_age, fig.height=4.5, results="verbatim"}
 rmsk_div_file = "rmsk_hg38.txt.gz"
@@ -317,7 +317,7 @@ z = mat(age_enr, "set", "class_age", "log2_enr"); z = z[intersect(names(sets), r
 layout(1, respect=TRUE)
 plot_hm(z, paste0(prefix, ": log2 obs/exp bp by TE class x divergence"))
 round(z, 2)
-# overlaps of each feature with the repeats (>= 1 bp), for 04_der_classes.Rmd
+# overlaps of each feature with the repeats (>= 1 bp), for 04_combp.Rmd (enrichment)
 rmsk_feat_file = paste0(out_prefix, "_rmsk.tsv")
 if (!file.exists(rmsk_feat_file)) {
   x = copy(rd)[, rid := .I]; setkey(x, chrom, start, end)
@@ -428,7 +428,7 @@ text(rev(fc_summary$pct), b, paste0(rev(fc_summary$pct), "%"), pos=4, cex=.7)
 # Genes and GO terms of the features
 
 Each feature is linked to the gene of its nearest RefSeq TSS (`genes.gtf`, gene symbol), and genes are annotated with GO Biological Process terms (`org.Hs.eg.db`, with descendant terms, `GOALL`).
-Both tables are used by `04_der_classes.Rmd` (GO enrichment of the DER genes): ``r out_prefix`_genes.tsv`` and ``r out_prefix`_go_bp.tsv``.
+Both tables are used by `04_combp.Rmd` (enrichment section) (GO enrichment of the DER genes): ``r out_prefix`_genes.tsv`` and ``r out_prefix`_go_bp.tsv``.
 
 Background: which genes carry a feature at their TSS (<= 1 kb)? GO BP terms of 15 to 500 genes, hypergeometric test (enrichment and depletion), Benjamini-Hochberg:
 
@@ -500,10 +500,10 @@ fwrite(rbindlist(go_bg), paste0(out_prefix, "_go_background.tsv"), sep="\t")
 
 
 
-# Annotations for the enrichment tests of 04_der_classes.Rmd
+# Annotations for the enrichment tests of 04_combp.Rmd (enrichment)
 
 Per feature, at its center: the cytoband (UCSC `cytoBand`, hg38) and its Giemsa stain, and the 18-state ChromHMM state in ESC, placenta and testis (EpiMap samples of `samples_selected.tsv`; majority state over the samples of the tissue, ties broken in the order of the states).
-Genome reference of each category, for the comparison of the features with the genome in `04_der_classes.Rmd`: bp of each cytoband and stain, mean fraction of the genome in each state over the samples of the tissue, bp of each repeat class, family and subfamily (UCSC RepeatMasker, as in ``r out_prefix`_rmsk.tsv``).
+Genome reference of each category, for the comparison of the features with the genome in `04_combp.Rmd` (enrichment section): bp of each cytoband and stain, mean fraction of the genome in each state over the samples of the tissue, bp of each repeat class, family and subfamily (UCSC RepeatMasker, as in ``r out_prefix`_rmsk.tsv``).
 Written in ``r out_prefix`_annot.tsv`` (one line per feature) and ``r out_prefix`_genome.tsv`` (one line per annotation and category).
 
 ```{r annot_der, results="verbatim"}
@@ -561,7 +561,7 @@ overlaps of features > 1 kb from a RefSeq TSS were compared with the same featur
 Each feature was linked to the gene of its nearest RefSeq TSS, and genes were annotated with GO Biological Process terms (`org.Hs.eg.db`, including descendant terms).
 GO terms of 15 to 500 genes were tested for enrichment and depletion (hypergeometric test, Benjamini-Hochberg) among genes with a feature within 1 kb of their TSS vs. all RefSeq genes annotated in GO, and among genes with the strongest or weakest features (top or bottom quartile of fold enrichment) vs. all genes with a feature.
 The age of the transposable elements was approximated by the divergence of each copy from its consensus (UCSC RepeatMasker table, `milliDiv`), in four groups (<= 5%, 5-10%, 10-20%, > 20%).
-For the enrichment tests of the differential features (`04_der_classes.Rmd`), each feature was assigned, at its center, to a cytoband and Giemsa stain (UCSC `cytoBand`, hg38) and to the majority 18-state ChromHMM state of the ESC, placenta and testis samples; the genome fraction of each category (cytoband, stain, state averaged over the samples of the tissue, repeat class, family and subfamily) was recorded as reference.
+For the enrichment tests of the differential features (`04_combp.Rmd` (enrichment section)), each feature was assigned, at its center, to a cytoband and Giemsa stain (UCSC `cytoBand`, hg38) and to the majority 18-state ChromHMM state of the ESC, placenta and testis samples; the genome fraction of each category (cytoband, stain, state averaged over the samples of the tissue, repeat class, family and subfamily) was recorded as reference.
 Results are in ``r out_prefix`.tsv`` (one line per feature), ``r out_prefix`_annot.tsv``, ``r out_prefix`_genome.tsv``, ``r out_prefix`_chromhmm.tsv``, ``r out_prefix`_repeats.tsv``, ``r out_prefix`_rmsk.tsv`` (feature x repeat overlaps), ``r out_prefix`_shuffled.tsv``, ``r out_prefix`_genes.tsv``, ``r out_prefix`_go_bp.tsv`` and ``r out_prefix`_go_background.tsv``.
 
 ```{r results="verbatim"}
