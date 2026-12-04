@@ -1,6 +1,6 @@
 ---
 title: "Comparison of the differential models"
-subtitle: "DER and their overlap, up and down windows and DER, l2fc vs distance to TSS, l2fc correlation between models, tss_ratio vs status within strata"
+subtitle: "DER and their overlap, up and down windows and DER, l2fc vs distance to TSS, l2fc correlation between models"
 author: "Florent Chuffart"
 date: "`r Sys.Date()`"
 output:
@@ -19,7 +19,6 @@ if (!exists("prefix")) {prefix = "peaks10"}
 # normalizations (model_func_name of 04_da.Rmd): deseq2 (size factors), deseq2gcapc<tile_prefix> (GC normalization factors, 03_gcapc.Rmd), ...
 if (!exists("model_func_names")) {model_func_names = if (exists("model_func_name")) model_func_name else "deseq2"}
 if (!exists("pval_threshs")) {pval_threshs = c("0.05", "0.01", "0.001")}
-if (!exists("strata")) {strata = c("experimenter", "study")}
 # formulas: by default all the ewas4combp files of the prefix and normalizations (04_da.Rmd)
 ewas_pattern = paste0("^ewas4combp_", gse, "_", prefix, "_(", paste(model_func_names, collapse = "|"), ")_(~.*)\\.bed$")
 if (!exists("models")) {models = unique(sub(ewas_pattern, "\\2", list.files(".", pattern = ewas_pattern)))}
@@ -60,7 +59,74 @@ print(mt)
 
 
 
+# Peaks
+
+Feature sets of the gse: one per peak calling threshold (`peaks<N>`: MACS peaks of the merged samples with q-value < 1e-N, split into windows `<peak>a`, `<peak>b`, ...),
+read from `features_classes_<features set>.tsv` (`04_features_classes.Rmd`, rule `features_classes` of `04_differential_analysis.py`, right after `03_count.Rmd`).
+For each set: number of features (the windows counted and tested), number of peaks they come from, genome covered, and number of features of each class
+(first matching class, `04_features_classes.Rmd`). The models of this report are fitted on `prefix` = "`r prefix`".
+
+```{r peaks_sets, results="verbatim"}
+fc_pattern = "^features_classes_(peaks[0-9]+)\\.tsv$"
+fc_prefixes = sub(fc_pattern, "\\1", list.files(".", pattern = fc_pattern))
+fc_prefixes = fc_prefixes[order(as.numeric(sub("^peaks", "", fc_prefixes)))]
+fc = lapply(setNames(fc_prefixes, fc_prefixes), function(p) fread(paste0("features_classes_", p, ".tsv"), select = c("chrom", "start", "end", "name", "width", "class")))
+# bed coordinates (0-based start)
+gr_of = function(d) GRanges(d$chrom, IRanges(d$start + 1, d$end))
+gr_cur = if (prefix %in% names(fc)) reduce(gr_of(fc[[prefix]])) else NULL
+peaks_tab = data.frame(
+  set        = names(fc),
+  current    = ifelse(names(fc) == prefix, "*", ""),
+  n_features = sapply(fc, nrow),
+  n_peaks    = sapply(fc, function(d) length(unique(sub("[a-z]+$", "", d$name)))),
+  Mb         = round(sapply(fc, function(d) sum(width(reduce(gr_of(d))))) / 1e6, 1),
+  median_bp  = sapply(fc, function(d) median(d$width)),
+  row.names  = NULL
+)
+# share of the features of each set overlapping a feature of the current prefix
+if (!is.null(gr_cur)) {peaks_tab[[paste0("pct_in_", prefix)]] = round(100 * sapply(fc, function(d) mean(overlapsAny(gr_of(d), gr_cur))), 1)}
+print(peaks_tab)
+# features per class, one column per set (built column by column: sapply would give a vector with a single class or set)
+fc_classes = sort(unique(unlist(lapply(fc, function(d) unique(d$class)))))
+peaks_cl = do.call(cbind, lapply(fc, function(d) as.vector(table(factor(d$class, levels = fc_classes)))))
+dimnames(peaks_cl) = list(fc_classes, names(fc))
+peaks_pct = 100 * sweep(peaks_cl, 2, colSums(peaks_cl), "/")
+print(addmargins(peaks_cl, 1))
+print(round(peaks_pct, 1))
+```
+
+```{r peaks_sets_plot, fig.width=12, fig.height=6}
+layout(matrix(1:2, 1), respect = TRUE)
+par(cex = 1)
+# sets as a sequential hue, light (low threshold, more peaks) to dark (stringent threshold)
+set_col = colorRampPalette(c("#9ecae1", "#08306b"))(max(2, length(fc)))[seq_along(fc)]
+if (length(fc) == 1) set_col = "#2171b5"
+# features and peaks per set
+par(mar = c(5, 5, 3, 1))
+x = rbind(features = peaks_tab$n_features, peaks = peaks_tab$n_peaks) / 1e3
+colnames(x) = paste0(peaks_tab$set, ifelse(peaks_tab$current == "*", " *", ""))
+bp = barplot(x, beside = TRUE, col = c("#2171b5", "#bdd7e7"), border = NA, ylim = c(0, 1.12 * max(x)), las = 2,
+  ylab = "thousands", main = "Features and peaks per set")
+text(bp, x, format(round(x * 1e3), big.mark = ","), pos = 3, cex = .6, xpd = NA)
+legend("topright", c("features (windows)", "peaks"), fill = c("#2171b5", "#bdd7e7"), border = NA, bty = "n", cex = .8)
+# % of the features of each class, one bar per set
+par(mar = c(5, 13, 3, 1))
+z = peaks_pct[rev(seq_len(nrow(peaks_pct))), , drop = FALSE]
+barplot(t(z), beside = TRUE, horiz = TRUE, col = set_col, border = NA, las = 1, cex.names = .6, xlim = c(0, 1.05 * max(z)),
+  xlab = "% of the features of the set", main = "Classes of the features")
+# legend at mid height (short bars there), sets top to bottom as in the bars
+legend("right", rev(colnames(peaks_pct)), fill = rev(set_col), border = NA, bty = "n", cex = .8)
+```
+
+
+
 # Number of DER
+
+DER (differentially enriched regions) are built by comb-p (`04_combp.Rmd`) from the windows of each model (`ewas4combp_*.bed`, one p-value per window, `04_da.Rmd`):
+windows with p below a seed threshold start a region, which is extended to the neighbouring windows with low p-values; the p-values of the windows of a region are combined,
+taking into account their autocorrelation, and the regions with a significant combined p-value are kept (`dmrcombp_<prefix>_<model_func_name>_<formula>_<seed>.regions-t.bed`).
+There is one DER set per model and comb-p seed (`r paste(pval_threshs, collapse = ", ")`): the lower the seed, the fewer and the more stringent the DER.
+Below, number of DER per model and seed, then the DER pooled over all the models.
 
 ```{r der, results="verbatim"}
 ew = lapply(models, function(m) {w = fread(ewas_file(m)); setnames(w, 1, "chrom"); w[order(w$probes)]})
@@ -82,6 +148,108 @@ write.csv(recap, paste0("04_models_", prefix, "_der_counts.csv"), row.names = FA
 ```
 
 `pct_p05`: share of windows with p < 0.05 (5% expected without any effect).
+
+## Pooled DER
+
+For each seed, the DER of all the models are pooled: union of their DER, overlapping DER merged (`GenomicRanges::reduce`); last row, pooled over all the models and all the seeds.
+For each pooled DER, number of DER sets (models, or models x seeds) having a DER overlapping it.
+Table: number of DER sets, of pooled DER, their total length and median width, and the number of pooled DER found in one set only and in all the sets.
+Pooled DER written to `04_models_<prefix>_der_pooled_<seed>.bed` (chrom, start, end, number of sets, sets).
+
+```{r der_pool, results="verbatim"}
+pool_der = function(gl) {
+  gl = gl[!sapply(gl, is.null)]   # comb-p not run for this seed
+  if (length(gl) == 0) {return(NULL)}
+  p = reduce(suppressWarnings(do.call(c, unname(gl))))
+  memb = matrix(sapply(gl, function(g) overlapsAny(p, g)), nrow = length(p), dimnames = list(NULL, names(gl)))
+  p$n_sets = rowSums(memb)
+  p$sets = apply(memb, 1, function(x) paste(names(gl)[x], collapse = ";"))
+  metadata(p)$n_sets = length(gl)
+  p
+}
+all_sets = unlist(lapply(pval_threshs, function(t) setNames(ders[[t]], paste0("[", t, "] ", models))), recursive = FALSE)
+pools = c(setNames(lapply(pval_threshs, function(t) pool_der(ders[[t]])), paste0("seed ", pval_threshs)), list("all seeds" = pool_der(all_sets)))
+pools = pools[!sapply(pools, is.null)]
+pool_tab = do.call(rbind, lapply(names(pools), function(n) {p = pools[[n]]; k = metadata(p)$n_sets
+  data.frame(pool = n, n_sets = k, n_pooled_DER = length(p), Mb = round(sum(width(p)) / 1e6, 2), median_width = median(width(p)),
+    in_1_set = sum(p$n_sets == 1), in_all_sets = sum(p$n_sets == k))}))
+print(pool_tab, row.names = FALSE)
+for (n in names(pools)) {
+  p = pools[[n]]
+  f = paste0("04_models_", prefix, "_der_pooled_", sub(" ", "_", sub("^seed ", "", n)), ".bed")
+  fwrite(data.table(chrom = as.character(seqnames(p)), start = start(p) - 1, end = end(p), n_sets = p$n_sets, sets = p$sets), f, sep = "\t", col.names = FALSE)
+}
+```
+
+Number of DER sets having each pooled DER (1: specific to one set, right: shared by all the sets).
+
+```{r der_pool_plot, fig.width=12, fig.height=6 * ceiling(length(pools) / 2)}
+layout(matrix(seq_len(2 * ceiling(length(pools) / 2)), ncol = 2, byrow = TRUE), respect = TRUE); par(cex = 1)
+par(mar = c(4, 4, 3, 1))
+for (n in names(pools)) {
+  p = pools[[n]]; k = metadata(p)$n_sets
+  x = table(factor(p$n_sets, levels = seq_len(k)))
+  barplot(x, col = "grey40", border = NA, ylim = c(0, 1.08 * max(x, 1)), xlab = "number of DER sets", ylab = "number of pooled DER", main = paste0(n, " (", length(p), " pooled DER)"), las = 1)
+}
+if (length(pools) %% 2) {plot.new()}
+```
+
+Annotated pooled DER, written to `04_models_<prefix>_der_pooled_<seed>_annot.bed` (one per pool, header line starting with `#`), one row per pooled DER:
+
+- `chrom`, `start` (0-based), `end`, `name` (`pDER<i>`), `n_sets`: number of DER sets having it, `sets`: these sets;
+- `l2fc`: mean l2fc of the windows of the pooled DER (summits) in the models of these sets, `sign`: `up` (l2fc > 0) or `down`, `n_windows`: number of windows;
+- from the features of `r prefix` overlapping it (`04_features_classes.Rmd`, `features_classes_<prefix>*.tsv`, if present): `n_peaks`, `class` (highest priority class, i.e. lowest number), `fe_max` (max fold enrichment), `dist_tss` (min distance to a TSS, bp), `genes` (nearest genes of its peaks) and `dist_gene` (min distance), `cytoband`, `stain` (Giemsa), `chromhmm_testis` (most frequent state).
+
+```{r der_pool_annot, results="verbatim"}
+w0 = ew[[1]]
+stopifnot(all(sapply(ew, function(w) identical(w$probes, w0$probes))))   # all ewas files have the same windows
+w_gr = GRanges(w0$chrom, IRanges(w0$end, w0$end))   # windows as summits
+Lm = sapply(ew, function(w) w$l2fc)
+fc_file = paste0("features_classes_", prefix, ".tsv")
+fc = NULL
+if (file.exists(fc_file)) {
+  fc = fread(fc_file)
+  for (f in paste0("features_classes_", prefix, c("_genes.tsv", "_annot.tsv"))) {if (file.exists(f)) {fc = merge(fc, fread(f), by = "name", all.x = TRUE, sort = FALSE)}}
+  fc_gr = GRanges(fc$chrom, IRanges(fc$start + 1, fc$end))
+} else {
+  print(paste0(fc_file, " not found (04_features_classes.Rmd): pooled DER annotated with l2fc only"))
+}
+mode1 = function(x) {x = x[!is.na(x) & x != ""]; if (length(x)) names(sort(table(x), decreasing = TRUE))[1] else NA_character_}
+annot_pool = function(p) {
+  set_models = lapply(strsplit(p$sets, ";"), function(s) unique(sub("^\\[[0-9.]+\\] ", "", s)))   # "[seed] model" in the pool over all the seeds
+  h = findOverlaps(p, w_gr)
+  sw = split(S4Vectors::subjectHits(h), factor(S4Vectors::queryHits(h), levels = seq_along(p)))
+  l2fc = mapply(function(ws, ms) mean(Lm[ws, ms, drop = FALSE], na.rm = TRUE), sw, set_models)
+  res = data.table(chrom = as.character(seqnames(p)), start = start(p) - 1, end = end(p), name = paste0("pDER", seq_along(p)), n_sets = p$n_sets,
+    l2fc = round(l2fc, 3), sign = ifelse(l2fc > 0, "up", "down"), n_windows = lengths(sw))
+  if (!is.null(fc)) {
+    h = findOverlaps(p, fc_gr)
+    f = fc[S4Vectors::subjectHits(h)]; f$q = S4Vectors::queryHits(h)
+    a = f[, .(n_peaks = .N, class = sort(class)[1], fe_max = round(max(fe), 2), dist_tss = min(abs(dist_tss)),
+      genes = if ("gene" %in% names(f)) paste(unique(na.omit(gene[order(abs(dist_gene))])), collapse = ";") else NA_character_,
+      dist_gene = if ("dist_gene" %in% names(f)) min(abs(dist_gene)) else NA_real_,
+      cytoband = if ("cytoband" %in% names(f)) cytoband[1] else NA_character_, stain = if ("stain" %in% names(f)) mode1(stain) else NA_character_,
+      chromhmm_testis = if ("chromhmm_testis" %in% names(f)) mode1(chromhmm_testis) else NA_character_), by = q]
+    a = a[match(seq_along(p), a$q)]; a$q = NULL; a$n_peaks[is.na(a$n_peaks)] = 0L
+    res = cbind(res, a)
+  }
+  res$sets = p$sets
+  res
+}
+pools_annot = lapply(pools, function(p) if (length(p)) annot_pool(p) else NULL)
+for (n in names(pools_annot)) {
+  a = pools_annot[[n]]
+  if (is.null(a)) {next}
+  f = paste0("04_models_", prefix, "_der_pooled_", sub(" ", "_", sub("^seed ", "", n)), "_annot.bed")
+  writeLines(paste0("#", paste(names(a), collapse = "\t")), f)
+  fwrite(a, f, sep = "\t", col.names = FALSE, append = TRUE)
+  print(paste0(n, ": ", f, " (", nrow(a), " pooled DER)"))
+}
+a = pools_annot[[1]]
+print(table(sign = a$sign))
+if ("class" %in% names(a)) {print(table(class = a$class, sign = a$sign, useNA = "ifany"))}
+print(head(a[order(-n_sets), !"sets"], 10))
+```
 
 ## Up and down
 
@@ -179,6 +347,42 @@ bp = barplot(x, horiz = TRUE, names.arg = rev(der_sets$label), las = 1, cex.name
 text(x + .01 * max(x, 1), bp, x, adj = 0, cex = .55, xpd = TRUE)
 ```
 
+Summary of the section: for each model (rows) and each set (columns: windows at each p threshold and BH < 0.05, DER at each comb-p seed),
+colour: % up (l2fc > 0) among the up and down ones (orange: mostly up, white: balanced, 50% expected without any directional effect, blue: mostly down; grey: none), scale centred on 50% and clipped to the range of the cells with at least 20 up + down (at least 40-60%);
+text: numbers of up (top) and down (bottom), mixed DER left out; empty: comb-p not run for this seed.
+
+```{r updown_heat, fig.height=max(6, length(models) / 2.5)}
+seeds_ok = pval_threshs[!sapply(pval_threshs, function(t) all(is.na(updown_der[[paste0("up_", t)]])))]   # seeds with comb-p run
+# one column per set, built column by column (sapply would give a vector, not a matrix, with a single model)
+ud_mat = function(ud) do.call(cbind, c(lapply(win_thresh, function(t) updown_win[[paste0(ud, "_p", t)]]), list(updown_win[[paste0(ud, "_bh0.05")]]),
+  lapply(seeds_ok, function(t) updown_der[[paste0(ud, "_", t)]])))
+ud_up = ud_mat("up"); ud_down = ud_mat("down")
+ud_lab = c(paste0("windows p < ", win_thresh), "windows BH < 0.05", if (length(seeds_ok)) paste0("DER seed ", seeds_ok))
+z = 100 * ud_up / (ud_up + ud_down); z[!is.finite(z)] = NA
+nr = nrow(z); nc = ncol(z)
+layout(1, respect = TRUE); par(cex = 1)
+par(mar = c(9, 13, 3, 1))
+pal_ud = colorRampPalette(c("#2a78d6", "white", "#eb6834"))(101)
+zh = max(10, ceiling(max(c(0, abs(z - 50)[ud_up + ud_down >= 20]), na.rm = TRUE)))   # half range of the scale around 50%, cells with few up + down left out
+zlim_ud = c(50 - zh, 50 + zh)
+image(1:nc, 1:nr, t(pmin(pmax(z, zlim_ud[1]), zlim_ud[2])[nr:1, , drop = FALSE]), col = pal_ud, zlim = zlim_ud, axes = FALSE, xlab = "", ylab = "", main = "Up / down per model")
+na = which(is.na(z), arr.ind = TRUE)
+if (nrow(na)) {rect(na[, 2] - .5, nr - na[, 1] + .5, na[, 2] + .5, nr - na[, 1] + 1.5, col = "grey90", border = NA)}
+axis(1, at = 1:nc, labels = ud_lab, las = 2, cex.axis = .7, tick = FALSE)
+axis(2, at = 1:nr, labels = rev(models), las = 1, cex.axis = .6, tick = FALSE)
+abline(v = length(win_thresh) + 1.5, col = "grey30", lwd = 2)   # windows | DER
+for (i in 1:nr) for (j in 1:nc) if (!is.na(ud_up[i, j])) {text(j, nr - i + 1, paste0(ud_up[i, j], "\n", ud_down[i, j]), cex = .5)}
+# colour key, bottom left corner
+par(xpd = NA)
+xk = grconvertX(c(.03, .25), "nfc", "user"); yk = grconvertY(c(.035, .06), "nfc", "user")
+xb = seq(xk[1], xk[2], length.out = length(pal_ud) + 1)
+rect(xb[-length(xb)], yk[1], xb[-1], yk[2], col = pal_ud, border = NA)
+rect(xk[1], yk[1], xk[2], yk[2], border = "grey30")
+text(xk[1] + c(0, .5, 1) * diff(xk), yk[1], c(zlim_ud[1], 50, zlim_ud[2]), pos = 1, cex = .6, offset = .2)
+text(mean(xk), yk[2], "% up (orange: l2fc > 0)", pos = 3, cex = .6, offset = .2)
+par(xpd = FALSE)
+```
+
 ## Overlap of the DER between models
 
 Each DER set is a model and a comb-p seed (labels `[normalization seed] formula`): percentage of the DER of the set in row overlapping at least one DER of the set in column (not symmetric).
@@ -190,6 +394,7 @@ d1 = d_all; dl = der_sets$label
 ov = sapply(dl, function(b) sapply(dl, function(a) {
   if (is.null(d1[[a]]) || length(d1[[a]]) == 0 || is.null(d1[[b]])) {NA} else {100 * mean(overlapsAny(d1[[a]], d1[[b]]))}
 }))
+ov = matrix(ov, length(dl), length(dl), dimnames = list(dl, dl))   # a matrix even with a single DER set (sapply gives a scalar)
 heat = function(z, zlim, main, pal, fmt = "%.0f", labs = models, up = NULL, down = NULL, cell_up = NULL) {
   layout(1, respect = TRUE)
   par(mar = c(16, 16, 3, ifelse(is.null(up), 1, 7)))
@@ -229,8 +434,8 @@ inter = lapply(dl, function(a) lapply(dl, function(b) {
   same = tapply(sg[[a]][qa] == sg[[b]][qb], qa, all)   # a DER is concordant if all the DER it overlaps have its sign
   c(up = mean(sg[[a]][k] == "up"), same = 100 * mean(same))
 }))
-cell_up = t(sapply(inter, function(r) sapply(r, `[`, "up"))); dimnames(cell_up) = list(dl, dl)
-same = t(sapply(inter, function(r) sapply(r, `[`, "same"))); dimnames(same) = list(dl, dl)
+cell_up = matrix(unlist(lapply(inter, function(r) sapply(r, `[`, "up"))), length(dl), length(dl), byrow = TRUE, dimnames = list(dl, dl))
+same = matrix(unlist(lapply(inter, function(r) sapply(r, `[`, "same"))), length(dl), length(dl), byrow = TRUE, dimnames = list(dl, dl))
 heat(ov, c(0, 100), "% of DER (row) overlapping DER (column)", colorRampPalette(c("white", "steelblue"))(101), labs = dl,
   up = der_sets$up, down = der_sets$down, cell_up = cell_up)
 print("% up among the DER of the row set overlapping a DER of the column set:")
@@ -302,6 +507,45 @@ heat(cm, c(-1, 1), "Spearman correlation of the l2fc (all windows)", colorRampPa
 write.csv(round(cm, 3), paste0("04_models_", prefix, "_l2fc_cor.csv"))
 ```
 
+l2fc of all the windows (rows) in each model (columns, same order as the tables). Rows grouped by k-means on the l2fc (k = 6, clusters ordered by hierarchical clustering of their centres, then windows by mean l2fc within each cluster); colour clipped to the 99th percentile of |l2fc| (orange: l2fc > 0, blue: l2fc < 0). Left bar: k-means cluster. With many windows, consecutive ordered windows are averaged by blocks (at most 2000 rows drawn, within each cluster).
+
+```{r l2fc_heat, fig.height=9}
+Lh = L[complete.cases(L), , drop = FALSE]
+set.seed(1)
+km = kmeans(Lh, centers = min(6, nrow(unique(Lh))), iter.max = 50, nstart = 5)
+cl_ord = hclust(dist(km$centers))$order
+ro = order(match(km$cluster, cl_ord), rowMeans(Lh))
+zmax = quantile(abs(Lh), .99)
+cl = match(km$cluster[ro], cl_ord)
+# blocks of consecutive ordered windows (not crossing clusters), averaged: too many rows for a raster otherwise
+n_blk = min(2000, nrow(Lh))
+blk = interaction(cl, ceiling(seq_along(ro) * n_blk / length(ro)), drop = TRUE, lex.order = TRUE)
+Lb = rowsum(Lh[ro, , drop = FALSE], blk, reorder = FALSE) / tabulate(match(blk, unique(blk)))
+cl_b = cl[!duplicated(blk)]
+Lc = pmin(pmax(Lb, -zmax), zmax)
+pal_l2fc = colorRampPalette(c("#2a78d6", "white", "#eb6834"))(101)
+layout(1, respect = TRUE); par(cex = 1)
+par(mar = c(16, 4, 3, 1))
+image(1:ncol(Lc), 1:nrow(Lc), t(Lc), col = pal_l2fc, zlim = c(-zmax, zmax), axes = FALSE, xlab = "", ylab = "", useRaster = TRUE,
+  main = paste0("l2fc of the windows (n = ", nrow(Lh), ")"))
+axis(1, at = 1:ncol(Lc), labels = colnames(Lc), las = 2, cex.axis = .6, tick = FALSE)
+mtext("windows", side = 2, line = 2.5)
+# k-means cluster bar, left of the heatmap
+par(xpd = NA)
+brk = c(0, cumsum(table(factor(cl_b, levels = seq_along(cl_ord)))))
+cl_col = rep(c("grey30", "grey75"), length.out = length(cl_ord))
+rect(.5 - .04 * ncol(Lc) - .12, brk[-length(brk)] + .5, .5 - .04 * ncol(Lc), brk[-1] + .5, col = cl_col, border = NA)
+text(.5 - .04 * ncol(Lc) - .25, (brk[-length(brk)] + brk[-1]) / 2 + .5, seq_along(cl_ord), cex = .6)
+# colour key, bottom left corner
+xk = grconvertX(c(.03, .25), "nfc", "user"); yk = grconvertY(c(.035, .06), "nfc", "user")
+xb = seq(xk[1], xk[2], length.out = length(pal_l2fc) + 1)
+rect(xb[-length(xb)], yk[1], xb[-1], yk[2], col = pal_l2fc, border = NA)
+rect(xk[1], yk[1], xk[2], yk[2], border = "grey30")
+text(xk[1] + c(0, .5, 1) * diff(xk), yk[1], sprintf("%.2f", c(-zmax, 0, zmax)), pos = 1, cex = .6, offset = .2)
+text(mean(xk), yk[2], "l2fc (clipped)", pos = 3, cex = .6, offset = .2)
+par(xpd = FALSE)
+```
+
 The correlation over all windows mixes the TSS / distal gradient and local differences. Within each distance bin, the gradient is removed: correlation of the l2fc between the subset models, per distance bin.
 
 ```{r l2fc_cor_bin, results="verbatim"}
@@ -311,70 +555,6 @@ if (length(sm) >= 2) {
   cb = t(apply(pairs, 2, function(p) sapply(labs, function(b) {i = which(dbin == b); cor(L[i, p[1]], L[i, p[2]], method = "spearman")})))
   rownames(cb) = paste(pairs[1, ], "vs", pairs[2, ])
   print(round(cb, 2))
-}
-```
-
-
-
-# `tss_ratio` vs. status within strata
-
-The status effect on `tss_ratio` (`e_tss_ratio_<prefix>.rds`, `03_count.Rmd`) is estimated within each level of each stratum (`lm(tss_ratio ~ status + other strata)` and Wilcoxon test), then tested for homogeneity (interaction `status x stratum`) and by leaving out one level at a time.
-
-```{r tss_ratio_strata, results="verbatim"}
-stopifnot("tss_ratio" %in% colnames(e), "status" %in% colnames(e))
-strata = strata[strata %in% colnames(e)]
-for (v in strata) {print(table(droplevels(as.factor(e[[v]])), e$status, dnn = c(v, "status")))}
-if (length(strata) >= 2) {print(ftable(table(e[, c(strata, "status")])))}
-
-# lm on the samples x, with the strata that vary in x as covariates
-fit_status = function(x, drop = NULL) {
-  cv = setdiff(strata, drop)
-  cv = cv[sapply(cv, function(z) length(unique(x[[z]])) > 1)]
-  summary(lm(reformulate(c("status", cv), "tss_ratio"), x))$coefficients["statusCP", ]
-}
-within = do.call(rbind, lapply(c(strata, "diag"), function(v) {
-  do.call(rbind, lapply(levels(droplevels(as.factor(e[[v]]))), function(l) {
-    # diag: SD of all the lots vs CP of the diagnosis
-    x = if (v == "diag") e[e$status == "SD" | e$diag %in% l, ] else e[e[[v]] %in% l, ]
-    n = table(droplevels(x$status))
-    res = data.frame(stratum = v, level = l, n_SD = sum(x$status == "SD"), n_CP = sum(x$status == "CP"), diff_median = NA, wilcox_p = NA, lm_CP = NA, lm_p = NA)
-    if (length(n) == 2 && min(n) >= 3) {
-      co = fit_status(x, drop = if (v == "diag") NULL else v)
-      res$diff_median = round(median(x$tss_ratio[x$status == "CP"]) - median(x$tss_ratio[x$status == "SD"]), 3)
-      res$wilcox_p = signif(wilcox.test(tss_ratio ~ status, x)$p.value, 2)
-      res$lm_CP = round(co[1], 3)
-      res$lm_p = signif(co[4], 2)
-    }
-    res
-  }))
-}))
-print(within, row.names = FALSE)
-
-co = fit_status(e)
-print(paste0("all samples: status CP = ", round(co[1], 3), ", p = ", signif(co[4], 2)))
-for (v in strata) {
-  m0 = lm(reformulate(c("status", strata), "tss_ratio"), e)
-  m1 = lm(reformulate(c(paste0("status*", v), setdiff(strata, v)), "tss_ratio"), e)
-  print(paste0("interaction status x ", v, ": p = ", signif(anova(m0, m1)[2, "Pr(>F)"], 2)))
-}
-loo = do.call(rbind, lapply(strata, function(v) {
-  do.call(rbind, lapply(levels(droplevels(as.factor(e[[v]]))), function(l) {
-    x = e[!e[[v]] %in% l, ]
-    co = fit_status(x)
-    data.frame(stratum = v, left_out = l, n = nrow(x), lm_CP = round(co[1], 3), lm_p = signif(co[4], 2))
-  }))
-}))
-print(loo, row.names = FALSE)
-```
-
-```{r tss_ratio_strata_plot, fig.height=5}
-layout(matrix(seq_along(strata), 1), respect = TRUE)
-par(mar = c(7, 4, 3, 1))
-for (v in strata) {
-  g = droplevels(interaction(droplevels(as.factor(e[[v]])), e$status, sep = " ", lex.order = TRUE))
-  boxplot(e$tss_ratio ~ g, las = 2, xlab = "", ylab = "tss_ratio", main = paste0("tss_ratio by status within ", v), outline = FALSE,
-    col = c("#2a78d6", "#eb6834")[as.integer(factor(sub(".* ", "", levels(g)), levels = c("SD", "CP")))], ylim = range(e$tss_ratio))
-  stripchart(e$tss_ratio ~ g, vertical = TRUE, method = "jitter", add = TRUE, pch = 16, cex = .5, col = adjustcolor(1, alpha.f = .5))
 }
 ```
 

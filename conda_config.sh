@@ -24,6 +24,7 @@ mamba install  -c anaconda -c bioconda -c conda-forge -c r python=3.9 numpy=1.23
 
 # # conda deactivate
 # # rm -Rf /summer/epistorage/miniconda3/*
+# # ~/Miniconda3-latest-Linux-x86_64.sh -u -p /summer/epistorage/minconda3/*
 # # ~/Miniconda3-latest-Linux-x86_64.sh -u -p /summer/epistorage/miniconda3 -b
 # # conda update -n base -c defaults conda
 #
@@ -67,6 +68,4 @@ conda activate mnase_env
 #
 #
 # # # https://github.com/fchuffar/epimedtools
-# # Sys.setenv(TAR = "/bin/tar") ; devtools::install_github("fchuffar/epimedtools")
-#
-  
+# # Sys.sete

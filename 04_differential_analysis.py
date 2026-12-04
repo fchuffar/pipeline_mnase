@@ -6,25 +6,31 @@ exec(open("config").read())
 #   03_count.Rmd (featureCounts, FRiP, tss_ratio)
 #   03_gc_slope.Rmd (GC bias of the libraries on control tiles of gc_prefix, e_gc_slope.rds)
 #   04_gcapc.Rmd (GC normalization factors of the peaks from the gcapc mixture fitted on tiles, nf_gcapc_<tile_prefix>_<prefix>.rds, models deseq2gcapc<tile_prefix>)
-#   -> 04_da.Rmd (DESeq2, ewas4combp bed; lfmm latent factors e_LF<i>_*.rds) -> 04_combp.Rmd (comb-p DER, per seed threshold)
-#   -> 04_der_classes.Rmd (feature classes of the DER)
+#   -> 04_da.Rmd (DESeq2, ewas4combp bed; lfmm latent factors e_LF<i>_*.rds) -> 04_combp.Rmd (comb-p DER, per seed threshold,
+#      and enrichment of the windows p < seed and DER of this seed in cytobands, ChromHMM states, repeats and GO)
 #   -> 04_models.Rmd (all the models of a prefix: DER and their overlap, l2fc vs distance to TSS, l2fc correlation, tss_ratio vs status within strata)
 # Models with LF<i> terms use the latent factors of the same model without them (exp_grp.R reads them under the name of that model):
 #   rule da_lf depends on them; only the models without LF terms (rule da) write latent factors.
 # RUVg (04_ruv.Rmd, models with W<i> terms) and the non positional feature sets (da_nopos) are disabled (rules commented below).
 # Each Rmd is rendered from a uniquely named copy (.render_XXXXXXXX.Rmd): parallel renders of the same Rmd would share <Rmd>.knit.md.
 # FORCE=TRUE of the former loop: snakemake -R <rule> (e.g. -R count to recount and redo everything downstream).
-# 03_features_classes.Rmd (features_classes_<prefix>.tsv, needed by 04_der_classes.Rmd) is local only (EpiMap and cCRE files):
-#   run it locally and copy features_classes_<prefix>*.tsv to the cluster.
+# 04_features_classes.Rmd (rule features_classes, right after count: features_classes_<prefix>*.tsv, needed by 04_combp.Rmd)
+#   needs the EpiMap and cCRE files (local): on the cluster, copy features_classes_<prefix>*.tsv there.
 #
 # snakemake -k -s 04_differential_analysis.py --cores 16 -pn
 # on DRAC
 # snakemake -k -s 04_differential_analysis.py --jobs 50 --cluster "sbatch --account=def-trasler --time=6:0:0 --mem-per-cpu=3G --nodes=1 --ntasks=1 --cpus-per-task={threads} " --latency-wait 60 -pn
 
-prefixes        = ["peaks10"]
-model_func_names = ["deseq2", "deseq2gcapctiles1000"]   # positional pipeline (count -> da -> combp -> der_classes -> models)
+prefixes        = ["peaks5", "peaks10", "peaks25"]
+prefixes        = ["peaks5", "peaks10", "peaks25", "peaks50"]
+# prefixes        = ["peaks5"]
+model_func_names = ["deseq2", "deseq2gcapctiles1000"]   # positional pipeline (count -> da -> combp -> models)
+# model_func_names = ["deseq2"]   # positional pipeline (count -> da -> combp -> models)
 models = [
-  "status_paper+study+experimenter",                              
+  "group+family",                              
+  "group+family+LF1",                                      
+  # "group+family+LF1+LF2",                                  
+  # "group+family+LF1+LF2+LF3",                              
   # "status",                    
   # "status+LF1",                
   # "status+LF1+LF2",            
@@ -39,11 +45,12 @@ models = [
   # "status+study+experimenter+LF1+LF2+LF3+LF4+LF5",                              
 ]
 pval_threshs = ["0.05", "0.01", "0.001", "0.0001"]
+pval_threshs = ["0.05", "0.01"]
+# pval_threshs = ["0.05"]
 lf_k         = 10        # latent factors written by 04_da.Rmd (lf_k, default 10): the formulas can use LF1..LF<lf_k>
 
 ewas     = ["ewas4combp_"+gse+"_"+prefix+"_"+model_func_name+"_~"+model+".bed"                      for prefix in prefixes for model in models for model_func_name in model_func_names]
 ders     = ["dmrcombp_"+prefix+"_"+model_func_name+"_~"+model+"_"+thresh+".regions-t.bed"          for prefix in prefixes for model in models for model_func_name in model_func_names for thresh in pval_threshs]
-classes  = ["der_classes_"+prefix+"_"+model_func_name+"_~"+model+".tsv"                            for prefix in prefixes for model in models for model_func_name in model_func_names]
 models_html = ["04_models_"+prefix+".html"                                                       for prefix in prefixes]
 
 wildcard_constraints:
@@ -79,7 +86,6 @@ rule target:
     input:
       ewas,
       ders,
-      classes,
       models_html,
     shell:"""
 echo workflow \"04_differential_analysis.py\" completed at `date`.
@@ -97,7 +103,22 @@ rule count:
       tss_ratio  = "e_tss_ratio_{prefix}.rds",
       pf         = "datashare/"+gse+"/pf_{prefix}.rds",
     threads: 32
-    shell: env + render("03_count.Rmd", 'COUNT = TRUE; prefix = "{wildcards.prefix}";', "{output.html}")
+    shell: env + render("03_count.Rmd", 'COUNT = FALSE; prefix = "{wildcards.prefix}";', "{output.html}")
+
+fc_outputs = ["", "_annot", "_genome", "_genes", "_go_bp", "_go_background", "_rmsk", "_repeats", "_chromhmm", "_shuffled"]
+rule features_classes:
+    # classes of the features of <prefix> (TSS, cCRE, EpiMap, repeats), their annotation (cytoband, ChromHMM, nearest gene, GO) and the genome
+    #   references, read by 04_combp.Rmd (enrichment); right after count (pf_<prefix>.rds). Needs the EpiMap and cCRE files (local): on the cluster,
+    #   copy features_classes_<prefix>*.tsv there (newer than pf_<prefix>.rds, so that the rule is not run).
+    # COMPUTEFEATCLASSES = TRUE: overlaps computed, not read back from former tsv files (snakemake removes the outputs before the job anyway)
+    input:
+      rmd = "04_features_classes.Rmd",
+      pf  = "datashare/"+gse+"/pf_{prefix}.rds",
+    output:
+      html = "04_features_classes_{prefix}.html",
+      tsv  = ["features_classes_{prefix}"+s+".tsv" for s in fc_outputs],
+    threads: 4
+    shell: env + render("04_features_classes.Rmd", 'gse = "'+gse+'"; prefix = "{wildcards.prefix}"; COMPUTEFEATCLASSES = TRUE;', "{output.html}")
 
 # tiles of the gcapc mixture: raw_counts_<tile_prefix>.rds and pf_<tile_prefix>.rds if 03_count.Rmd exported them, else the featureCounts table
 #   <tile_prefix>_count.txt (same order as in 04_gcapc.Rmd; no rule: counting the tiles is long, run 03_count.Rmd by hand)
@@ -205,39 +226,27 @@ rule da_lf:
 
 
 rule combp:
-    # comb-p DER, seed threshold <thresh>
+    # comb-p DER, seed threshold <thresh>; enrichment of the windows p < <thresh> and of the DER up / down in cytobands, ChromHMM states (ESC,
+    #   placenta, testis), repeats and GO (features_classes_<prefix>*.tsv from rule features_classes, 04_features_classes.Rmd)
     input:
-      rmd  = "04_combp.Rmd",
-      ewas = "ewas4combp_"+gse+"_{prefix}_{model_func_name}_~{formula}.bed",
-    output:
-      html    = "04_combp_"+gse+"_{prefix}_{model_func_name}_~{formula}_{thresh}.html",
-      regions = "dmrcombp_{prefix}_{model_func_name}_~{formula}_{thresh}.regions-t.bed",
-      slk     = "dmrcombp_{prefix}_{model_func_name}_~{formula}_{thresh}.slk.bed.gz",
-    threads: 4
-    shell: env + render("04_combp.Rmd", 'gse = "'+gse+'"; prefix = "{wildcards.prefix}"; model_func_name = "{wildcards.model_func_name}"; model_formula = "~{wildcards.formula}"; pval_thresh = "{wildcards.thresh}";', "{output.html}")
-
-
-rule der_classes:
-    # enrichment of the peaks up / down (p thresholds) and DER up / down (seeds) in cytobands, ChromHMM states (ESC, placenta, testis), repeats and GO
-    # (needs features_classes_<prefix>*.tsv from 03_features_classes.Rmd, local)
-    input:
-      rmd     = "04_der_classes.Rmd",
+      rmd     = "04_combp.Rmd",
+      ewas    = "ewas4combp_"+gse+"_{prefix}_{model_func_name}_~{formula}.bed",
+      da      = "da_"+gse+"_{prefix}_{model_func_name}_~{formula}.tsv",
       classes = "features_classes_{prefix}.tsv",
       annot   = "features_classes_{prefix}_annot.tsv",
       genome  = "features_classes_{prefix}_genome.tsv",
       genes   = "features_classes_{prefix}_genes.tsv",
       go      = "features_classes_{prefix}_go_bp.tsv",
       rmsk    = "features_classes_{prefix}_rmsk.tsv",
-      da      = "da_"+gse+"_{prefix}_{model_func_name}_~{formula}.tsv",
-      ewas    = "ewas4combp_"+gse+"_{prefix}_{model_func_name}_~{formula}.bed",
-      regions = ["dmrcombp_{prefix}_{model_func_name}_~{formula}_"+thresh+".regions-t.bed" for thresh in pval_threshs],
     output:
-      html = "04_der_classes_{prefix}_{model_func_name}_~{formula}.html",
-      tsv  = "der_classes_{prefix}_{model_func_name}_~{formula}.tsv",
-      go   = "der_go_{prefix}_{model_func_name}_~{formula}.tsv",
-      rep  = "der_repeats_{prefix}_{model_func_name}_~{formula}.tsv",
-    threads: 1
-    shell: env + render("04_der_classes.Rmd", 'gse = "'+gse+'"; prefix = "{wildcards.prefix}"; model_func_name = "{wildcards.model_func_name}"; model_formula = "~{wildcards.formula}"; pval_threshs = c("'+'", "'.join(pval_threshs)+'");', "{output.html}")
+      html    = "04_combp_"+gse+"_{prefix}_{model_func_name}_~{formula}_{thresh}.html",
+      regions = "dmrcombp_{prefix}_{model_func_name}_~{formula}_{thresh}.regions-t.bed",
+      slk     = "dmrcombp_{prefix}_{model_func_name}_~{formula}_{thresh}.slk.bed.gz",
+      tsv     = "der_classes_{prefix}_{model_func_name}_~{formula}_{thresh}.tsv",
+      go      = "der_go_{prefix}_{model_func_name}_~{formula}_{thresh}.tsv",
+      rep     = "der_repeats_{prefix}_{model_func_name}_~{formula}_{thresh}.tsv",
+    threads: 4
+    shell: env + render("04_combp.Rmd", 'gse = "'+gse+'"; prefix = "{wildcards.prefix}"; model_func_name = "{wildcards.model_func_name}"; model_formula = "~{wildcards.formula}"; pval_thresh = "{wildcards.thresh}";', "{output.html}")
 
 
 rule models:

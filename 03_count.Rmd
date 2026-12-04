@@ -338,7 +338,7 @@ for (foi in fois) {
 `tss_ratio = log2(counts in features <= 1 kb from a RefSeq TSS / counts in features > 5 kb from a RefSeq TSS)` per sample (features 1-5 kb from a TSS are left out),
 on chr1-22, X, Y and outside the hg38 blacklist v2 (when ``hg38-blacklist.v2.bed.gz`` is present).
 It measures the share of the H3K4me3 signal at promoters vs. distal sites inside the features (FRiP measures in vs. out of the features), and is not affected by the size factors (ratio within a sample).
-RefSeq TSS (``tss_hg38.bed``, one per transcript) are built from the `genes.gtf` annotation when the file does not exist (as in `03_features_classes.Rmd`).
+RefSeq TSS (``tss_hg38.bed``, one per transcript) are built from the `genes.gtf` annotation when the file does not exist (as in `04_features_classes.Rmd`).
 With meta-features, a feature is at a TSS when all its lines are <= 1 kb from a TSS, distal when all its lines are > 5 kb from a TSS (e.g. `99_rmsk.Rmd`: mRNA promoters vs. open sea windows far from any TSS); the other features (e.g. repeat subfamilies, spread over the genome) are left out.
 
 ```{r report_tss_ratio, fig.height=4, results="verbatim"}
