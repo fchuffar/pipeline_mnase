@@ -21,24 +21,7 @@ exec(open("config").read())
 # on DRAC
 # snakemake -k -s 04_differential_analysis.py --jobs 50 --cluster "sbatch --account=def-trasler --time=6:0:0 --mem-per-cpu=3G --nodes=1 --ntasks=1 --cpus-per-task={threads} " --latency-wait 60 -pn
 
-prefixes        = ["peaks10"]
-model_func_names = ["deseq2", "deseq2gcapctiles1000"]   # positional pipeline (count -> da -> combp -> models)
-models = [
-  "status_paper+study+experimenter",                              
-  # "status",                    
-  # "status+LF1",                
-  # "status+LF1+LF2",            
-  # "status+LF1+LF2+LF3",        
-  # "status+LF1+LF2+LF3+LF4",    
-  # "status+LF1+LF2+LF3+LF4+LF5",
-  # "status+study+experimenter",                              
-  # "status+study+experimenter+LF1",                              
-  # "status+study+experimenter+LF1+LF2",                              
-  # "status+study+experimenter+LF1+LF2+LF3",                              
-  # "status+study+experimenter+LF1+LF2+LF3+LF4",                              
-  # "status+study+experimenter+LF1+LF2+LF3+LF4+LF5",                              
-]
-pval_threshs = ["0.05", "0.01", "0.001", "0.0001"]
+include: "04_differential_analysis_sa.py"   # prefixes, model_func_names, models, pval_threshs, count
 lf_k         = 10        # latent factors written by 04_da.Rmd (lf_k, default 10): the formulas can use LF1..LF<lf_k>
 
 ewas     = ["ewas4combp_"+gse+"_"+prefix+"_"+model_func_name+"_~"+model+".bed"                      for prefix in prefixes for model in models for model_func_name in model_func_names]
@@ -95,7 +78,7 @@ rule count:
       tss_ratio  = "e_tss_ratio_{prefix}.rds",
       pf         = "datashare/"+gse+"/pf_{prefix}.rds",
     threads: 32
-    shell: env + render("03_count.Rmd", 'COUNT = TRUE; prefix = "{wildcards.prefix}";', "{output.html}")
+    shell: env + render("03_count.Rmd", 'COUNT = '+count+'; prefix = "{wildcards.prefix}";', "{output.html}")
 
 fc_outputs = ["", "_annot", "_genome", "_genes", "_go_bp", "_go_background", "_rmsk", "_repeats", "_chromhmm", "_shuffled"]
 rule features_classes:

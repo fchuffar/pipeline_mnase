@@ -1,6 +1,6 @@
 ---
 title: "Comparison of the differential models"
-subtitle: "DER and their overlap, up and down windows and DER, l2fc vs distance to TSS, l2fc correlation between models, tss_ratio vs status within strata"
+subtitle: "DER and their overlap, up and down windows and DER, l2fc vs distance to TSS, l2fc correlation between models"
 author: "Florent Chuffart"
 date: "`r Sys.Date()`"
 output:
@@ -19,7 +19,6 @@ if (!exists("prefix")) {prefix = "peaks10"}
 # normalizations (model_func_name of 04_da.Rmd): deseq2 (size factors), deseq2gcapc<tile_prefix> (GC normalization factors, 03_gcapc.Rmd), ...
 if (!exists("model_func_names")) {model_func_names = if (exists("model_func_name")) model_func_name else "deseq2"}
 if (!exists("pval_threshs")) {pval_threshs = c("0.05", "0.01", "0.001")}
-if (!exists("strata")) {strata = c("experimenter", "study")}
 # formulas: by default all the ewas4combp files of the prefix and normalizations (04_da.Rmd)
 ewas_pattern = paste0("^ewas4combp_", gse, "_", prefix, "_(", paste(model_func_names, collapse = "|"), ")_(~.*)\\.bed$")
 if (!exists("models")) {models = unique(sub(ewas_pattern, "\\2", list.files(".", pattern = ewas_pattern)))}
@@ -556,70 +555,6 @@ if (length(sm) >= 2) {
   cb = t(apply(pairs, 2, function(p) sapply(labs, function(b) {i = which(dbin == b); cor(L[i, p[1]], L[i, p[2]], method = "spearman")})))
   rownames(cb) = paste(pairs[1, ], "vs", pairs[2, ])
   print(round(cb, 2))
-}
-```
-
-
-
-# `tss_ratio` vs. status within strata
-
-The status effect on `tss_ratio` (`e_tss_ratio_<prefix>.rds`, `03_count.Rmd`) is estimated within each level of each stratum (`lm(tss_ratio ~ status + other strata)` and Wilcoxon test), then tested for homogeneity (interaction `status x stratum`) and by leaving out one level at a time.
-
-```{r tss_ratio_strata, results="verbatim"}
-stopifnot("tss_ratio" %in% colnames(e), "status" %in% colnames(e))
-strata = strata[strata %in% colnames(e)]
-for (v in strata) {print(table(droplevels(as.factor(e[[v]])), e$status, dnn = c(v, "status")))}
-if (length(strata) >= 2) {print(ftable(table(e[, c(strata, "status")])))}
-
-# lm on the samples x, with the strata that vary in x as covariates
-fit_status = function(x, drop = NULL) {
-  cv = setdiff(strata, drop)
-  cv = cv[sapply(cv, function(z) length(unique(x[[z]])) > 1)]
-  summary(lm(reformulate(c("status", cv), "tss_ratio"), x))$coefficients["statusCP", ]
-}
-within = do.call(rbind, lapply(c(strata, "diag"), function(v) {
-  do.call(rbind, lapply(levels(droplevels(as.factor(e[[v]]))), function(l) {
-    # diag: SD of all the lots vs CP of the diagnosis
-    x = if (v == "diag") e[e$status == "SD" | e$diag %in% l, ] else e[e[[v]] %in% l, ]
-    n = table(droplevels(x$status))
-    res = data.frame(stratum = v, level = l, n_SD = sum(x$status == "SD"), n_CP = sum(x$status == "CP"), diff_median = NA, wilcox_p = NA, lm_CP = NA, lm_p = NA)
-    if (length(n) == 2 && min(n) >= 3) {
-      co = fit_status(x, drop = if (v == "diag") NULL else v)
-      res$diff_median = round(median(x$tss_ratio[x$status == "CP"]) - median(x$tss_ratio[x$status == "SD"]), 3)
-      res$wilcox_p = signif(wilcox.test(tss_ratio ~ status, x)$p.value, 2)
-      res$lm_CP = round(co[1], 3)
-      res$lm_p = signif(co[4], 2)
-    }
-    res
-  }))
-}))
-print(within, row.names = FALSE)
-
-co = fit_status(e)
-print(paste0("all samples: status CP = ", round(co[1], 3), ", p = ", signif(co[4], 2)))
-for (v in strata) {
-  m0 = lm(reformulate(c("status", strata), "tss_ratio"), e)
-  m1 = lm(reformulate(c(paste0("status*", v), setdiff(strata, v)), "tss_ratio"), e)
-  print(paste0("interaction status x ", v, ": p = ", signif(anova(m0, m1)[2, "Pr(>F)"], 2)))
-}
-loo = do.call(rbind, lapply(strata, function(v) {
-  do.call(rbind, lapply(levels(droplevels(as.factor(e[[v]]))), function(l) {
-    x = e[!e[[v]] %in% l, ]
-    co = fit_status(x)
-    data.frame(stratum = v, left_out = l, n = nrow(x), lm_CP = round(co[1], 3), lm_p = signif(co[4], 2))
-  }))
-}))
-print(loo, row.names = FALSE)
-```
-
-```{r tss_ratio_strata_plot, fig.height=5}
-layout(matrix(seq_along(strata), 1), respect = TRUE)
-par(mar = c(7, 4, 3, 1))
-for (v in strata) {
-  g = droplevels(interaction(droplevels(as.factor(e[[v]])), e$status, sep = " ", lex.order = TRUE))
-  boxplot(e$tss_ratio ~ g, las = 2, xlab = "", ylab = "tss_ratio", main = paste0("tss_ratio by status within ", v), outline = FALSE,
-    col = c("#2a78d6", "#eb6834")[as.integer(factor(sub(".* ", "", levels(g)), levels = c("SD", "CP")))], ylim = range(e$tss_ratio))
-  stripchart(e$tss_ratio ~ g, vertical = TRUE, method = "jitter", add = TRUE, pch = 16, cex = .5, col = adjustcolor(1, alpha.f = .5))
 }
 ```
 
