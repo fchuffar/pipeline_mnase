@@ -95,20 +95,22 @@ rule features_classes:
     threads: 4
     shell: env + render("04_features_classes.Rmd", 'gse = "'+gse+'"; prefix = "{wildcards.prefix}"; COMPUTEFEATCLASSES = TRUE;', "{output.html}")
 
-# tiles of the gcapc mixture: raw_counts_<tile_prefix>.rds and pf_<tile_prefix>.rds if 03_count.Rmd exported them, else the featureCounts table
-#   <tile_prefix>_count.txt (same order as in 04_gcapc.Rmd; no rule: counting the tiles is long, run 03_count.Rmd by hand)
+# tiles of the gcapc mixture, in this order: raw_counts_<tile_prefix>.rds and pf_<tile_prefix>.rds if 03_count.Rmd exported them,
+#   else the featureCounts table <tile_prefix>_count.txt if it is there (same order as in 04_gcapc.Rmd),
+#   else raw_counts_<tile_prefix>.rds and pf_<tile_prefix>.rds made by rule count (dependency: the tiles are counted first, long)
 def gcapc_inputs(wildcards):
   tile_rds = "datashare/"+gse+"/raw_counts_"+wildcards.tile_prefix+".rds"
+  tile_txt = wildcards.tile_prefix+"_count.txt"
   ret = {
     "rmd":        "04_gcapc.Rmd",
     "raw_counts": "datashare/"+gse+"/raw_counts_"+wildcards.prefix+".rds",
     "pf":         "datashare/"+gse+"/pf_"+wildcards.prefix+".rds",
   }
-  if os.path.exists(tile_rds):
+  if os.path.exists(tile_rds) or not os.path.exists(tile_txt):
     ret["tiles"]    = tile_rds
     ret["tiles_pf"] = "datashare/"+gse+"/pf_"+wildcards.tile_prefix+".rds"
   else:
-    ret["tiles"]    = wildcards.tile_prefix+"_count.txt"
+    ret["tiles"]    = tile_txt
   return ret
 
 rule gcapc:

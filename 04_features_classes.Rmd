@@ -32,6 +32,50 @@ prefix="`r prefix`" ; rmarkdown::render("04_features_classes.Rmd", output_file=p
 Questions: where are the features (H3K4me3 peaks in sperm) located relative to annotated TSS, chromatin states of reference tissues (EpiMap testis, ESC...), ENCODE cCREs and repeats?
 Are the features far from TSS real H3K4me3 sites (unannotated promoters, bivalent regions, LTR promoters) or background (quiescent chromatin, young Alus)?
 
+```{r check_inputs, results="verbatim"}
+# all the files, packages and tools needed by the vignette, checked before anything is computed: stops with the list of what is missing
+G_chk = paste0("/home/chuffarf/projects/datashare/genomes/", species, "/", annotation, "/", version)
+E_chk = "/home/chuffarf/projects/datashare/epimap"
+feat_type = sub("[0-9]+(q[0-9]+)?$", "", prefix)
+log10_chk = as.numeric(sub("^[A-Za-z]+", "", sub("q[0-9]+$", "", prefix))); if (is.na(log10_chk)) log10_chk = 10
+needed = c(
+  "child of the features (features.Rmd)"     = paste0("99_", feat_type, ".Rmd"),
+  "RefSeq genes (TSS, genes, GO)"            = file.path(G_chk, "Annotation/Genes/genes.gtf"),
+  "GENCODE genes (TSS pc / lncRNA)"          = file.path(G_chk, "Annotation/Genes.gencode/genes.gtf"),
+  "RepeatMasker (bed)"                       = file.path(G_chk, "rmsk.hg38.bed"),
+  "genome index (chromosome sizes)"          = file.path(G_chk, "Sequence/WholeGenomeFasta/genome.fa.fai"),
+  "ENCODE cCRE v3"                           = "/home/chuffarf/projects/datashare/encode_ccre/GRCh38-cCREs.bed",
+  "EpiMap selected samples"                  = file.path(E_chk, "samples_selected.tsv"),
+  "datashare link (downloads, relative paths)" = "datashare/genomes/Homo_sapiens/UCSC/hg38"
+)
+# features read by the child (peaks: narrow peaks, fatpeaks: broad peaks of macs3, 03_peak_calling.py)
+if (feat_type == "peaks")    needed["macs3 narrow peaks"] = paste0("macs3_output_merged/mrg1.00e-", log10_chk, "_peaks.narrowPeak")
+if (feat_type == "fatpeaks") needed["macs3 broad peaks"]  = paste0("macs3_output_merged/mrgbroad1.00e-", log10_chk, "_peaks.broadPeak")
+# results read back when they are not computed (COMPUTEFEATCLASSES = FALSE)
+if (!COMPUTEFEATCLASSES) needed[paste0("previous result ", c("", "_chromhmm", "_repeats", "_shuffled"))] = paste0(out_prefix, c("", "_chromhmm", "_repeats", "_shuffled"), ".tsv")
+chk = data.frame(item = names(needed), path = unname(needed), ok = file.exists(needed))
+# EpiMap ChromHMM segmentations: at least one of the selected samples
+if (file.exists(needed["EpiMap selected samples"])) {
+  ids = data.table::fread(needed["EpiMap selected samples"])$id
+  chm = file.path(E_chk, "chromhmm18_hg38", paste0(ids, "_18_CALLS_segments.bed.gz"))
+  chk = rbind(chk, data.frame(item = "EpiMap ChromHMM segmentations", path = paste0(sum(file.exists(chm)), " / ", length(chm), " samples"), ok = any(file.exists(chm))))
+}
+# files downloaded by the vignette when absent (needs internet access)
+dl = c(blacklist = "datashare/genomes/Homo_sapiens/UCSC/hg38/hg38-blacklist.v2.bed.gz",
+       "rmsk with divergence" = "datashare/genomes/Homo_sapiens/UCSC/hg38/rmsk_hg38.txt.gz",
+       cytoband = "datashare/genomes/Homo_sapiens/UCSC/hg38/cytoBand_hg38.txt.gz")
+if (any(!file.exists(dl))) print(paste0("absent, will be downloaded (internet access needed): ", paste(dl[!file.exists(dl)], collapse = ", ")))
+# R packages (GO: only when the genes / GO tables are not there yet)
+pkgs = c("data.table", "knitr", "rmarkdown")
+if (!file.exists(paste0(out_prefix, "_genes.tsv")) | !file.exists(paste0(out_prefix, "_go_bp.tsv"))) pkgs = c(pkgs, "AnnotationDbi", "org.Hs.eg.db", "GO.db")
+chk = rbind(chk, data.frame(item = paste0("R package ", pkgs), path = "", ok = sapply(pkgs, requireNamespace, quietly = TRUE)))
+# bedtools (shuffled features, only computed with COMPUTEFEATCLASSES)
+if (COMPUTEFEATCLASSES) chk = rbind(chk, data.frame(item = "bedtools (shuffle)", path = Sys.which("bedtools"), ok = nzchar(Sys.which("bedtools"))))
+rownames(chk) = NULL
+print(chk[, c("ok", "item", "path")])
+if (!all(chk$ok)) stop(paste0("missing for 04_features_classes.Rmd: ", paste(chk$item[!chk$ok], collapse = ", ")))
+```
+
 ```{r features, child="features.Rmd"}
 ```
 
@@ -72,7 +116,7 @@ rm(gtf)
 gencode[, .N, by = cat]
 
 # hg38 blacklist v2
-bl_file = "hg38-blacklist.v2.bed.gz"
+bl_file = "datashare/genomes/Homo_sapiens/UCSC/hg38/hg38-blacklist.v2.bed.gz"
 if (!file.exists(bl_file)) download.file("https://github.com/Boyle-Lab/Blacklist/raw/master/lists/hg38-blacklist.v2.bed.gz", bl_file)
 bl = fread(bl_file, header=FALSE, select=1:3, col.names=c("chrom", "start", "end"))[, start := start + 1L]
 
@@ -294,7 +338,7 @@ Enrichment per feature set, base-pair level, `log2(fraction of feature bp / frac
 The overlaps of each feature with the repeats (class, family, element, divergence, age group, bp) are written in `r paste0(out_prefix, "_rmsk.tsv")` and used by `04_combp.Rmd` (enrichment section).
 
 ```{r te_age, fig.height=4.5, results="verbatim"}
-rmsk_div_file = "rmsk_hg38.txt.gz"
+rmsk_div_file = "datashare/genomes/Homo_sapiens/UCSC/hg38/rmsk_hg38.txt.gz"
 if (!file.exists(rmsk_div_file)) download.file("https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/rmsk.txt.gz", rmsk_div_file)
 te_classes = c("SINE", "LINE", "LTR", "DNA", "Retroposon")
 age_levels = c("<=5%", "5-10%", "10-20%", ">20%")
@@ -511,7 +555,7 @@ annot_file = paste0(out_prefix, "_annot.tsv")
 genome_file = paste0(out_prefix, "_genome.tsv")
 annot_tissues = c("ESC", "placenta", "testis")
 if (!file.exists(annot_file) | !file.exists(genome_file)) {
-  cyto_file = "cytoBand_hg38.txt.gz"
+  cyto_file = "datashare/genomes/Homo_sapiens/UCSC/hg38/cytoBand_hg38.txt.gz"
   if (!file.exists(cyto_file)) download.file("https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/cytoBand.txt.gz", cyto_file)
   cyto = fread(cyto_file, header=FALSE, col.names=c("chrom", "start", "end", "band", "stain"))[chrom %in% chroms]
   cyto[, band := paste0(sub("^chr", "", chrom), band)]
