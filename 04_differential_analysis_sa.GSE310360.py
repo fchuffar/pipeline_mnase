@@ -2,7 +2,7 @@
 prefixes        = ["peaks10"]
 model_func_names = ["deseq2", "deseq2gcapctiles1000"]   # positional pipeline (count -> da -> combp -> models)
 models = [
-  "status_paper+study+experimenter",                              
+  "status",                              
   # "status",                    
   # "status+LF1",                
   # "status+LF1+LF2",            
@@ -17,5 +17,6 @@ models = [
   # "status+study+experimenter+LF1+LF2+LF3+LF4+LF5",                              
 ]
 pval_threshs = ["0.05", "0.01", "0.001", "0.0001"]
+pval_threshs = ["0.05", "0.01"]
 # rule count (03_count.Rmd): "TRUE" runs featureCounts, "FALSE" reads back the counts already there (<prefix>_count.txt)
 count = "TRUE"
