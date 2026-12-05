@@ -1,0 +1,11 @@
+# Features
+
+This section defines the genomic coordinates used throughout the analysis.
+
+```{r features_from_prefix, child=paste0("99_", sub("[0-9]+(q[0-9]+)?$", "", prefix), ".Rmd")}
+```
+
+```{r echo=TRUE, results="verbatim"}
+head(feat)
+dim(feat)
+```

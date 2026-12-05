@@ -2,88 +2,166 @@
 cp 00_preprocessing.sh 00_custom_preprocessing.sh
 open 00_custom_preprocessing.sh
 
-# 0. copy the correct config.XXX file
-cp config.t2t config
+# Default study of the pipeline: GSE310360, steps 1 to 8 below are set for it (adapt them to a new study in 00_custom_preprocessing.sh)
+# GSE310360: "Protamine lacunae preserve the functional chromatin landscape in sperm" (public on Nov 09 2026)
+# ChIP-seq after MNase digestion (H3K4me3, H3K27me3, H3K27ac + inputs), normal human sperm, one donor per sample
+# 15 GSM, one SRR each (SRP646578, PRJNA1365815), Illumina NovaSeq 6000, paired-end 2 x 151 bp, 25-53 M pairs per run
+# design: GSE310360_design.tsv (gsm, run, title, antibody, mark, rep, input, sample_id, lane, layout, spots, ...), built by
+#   bash GSE310360_design.sh (GEO SOFT file + SRA run table + SRA original file names, kept in ~/projects/datashare/GSE310360/metadata),
+#   samples.R, exp_grp.R
 
-# 1. Set parameters there and in *config* file. 
+# 0. copy the correct config.XXX file
+cp config.GSE310360.hg38 config   # gse="GSE310360", project="templeton", hg38, sr_or_pe="PE", srp="SRP646578"
+
+# 1. Set parameters there and in *config* file.
 ## The two main setable parameters are *project* (the global project) *gse* (the batch/run of fastq files)
-cd ~/projects/templeton/results/GSE156108SRT2T
+cd ~/projects/templeton/results/GSE310360
 source config
 echo $gse
 echo $project
-source ~/conda_config.sh 
+source ~/conda_config.sh
 conda activate mnase_env
-## push to dahu
-rsync -auvP ~/projects/${project}/results/${gse}/ cargo:~/projects/${project}/results/${gse}/
+## push to DRAC
+expect -c "
+spawn rsync -auvP /home/chuffarf/projects/${project}/results/${gse}/   drac:/home/chuffarf/projects/${project}/results/${gse}/
+expect \"Passcode or option (1-2):\"
+send "${passcode}\\r"
+interact
+"
+# pull from DRAC
+expect -c "
+spawn rsync -auvzP drac:/home/chuffarf/projects/${project}/results/${gse}/   /home/chuffarf/projects/${project}/results/${gse}/ --exclude=".snakemake" --exclude="slurm*"
+expect \"Passcode or option (1-2):\"
+send "${passcode}\\r"
+interact
+"
 
-# 2. Put raw fastq file in ~/projects/datashare/${gse}/raw
+# 2. Put raw fastq file in ~/projects/datashare/${gse}/raw (on DRAC, login node: compute nodes have no internet access)
+cd ~/projects/${project}/results/${gse}/
 ln -s ~/projects/datashare
 mkdir -p datashare/${gse}/raw
+srrs=`tail -n +2 GSE310360_design.tsv | cut -f2 | tr ';' '\n'`   # all the runs (a GSM may have several, ;-separated)
+echo $srrs | wc -w   # 15 expected (one run per GSM here)
 cd datashare/${gse}/raw
-# done previously using https://github.com/fchuffar/gse2study/blob/master/01_preprocessing.sh ... 
-# ... or edit and bash design.sh
+module load sra-toolkit   # DRAC; elsewhere: conda activate sra_env (cf. gse2study/01_preprocessing.sh)
+for srr in $srrs
+do
+  if [ -f ${srr}_2.fastq.gz ]; then
+    echo "${srr} done"
+  else
+    # fasterq-dump writes uncompressed fastq (no gzip option, ~20 GB per mate here); compression afterwards: pigz (parallel) if available, else gzip (slow, ~30 min per mate)
+    prefetch ${srr} && vdb-validate ${srr} && fasterq-dump --threads 8 -p --temp ./tmp_fasterq --split-files --outdir ./ ${srr} && (pigz -p 8 ${srr}_1.fastq ${srr}_2.fastq || gzip ${srr}_1.fastq ${srr}_2.fastq)
+  fi
+done
+ls -lha *.fastq.gz
+ls *_1.fastq.gz | wc -l   # 15 expected
+ls *_2.fastq.gz | wc -l   # 15 expected
+cd ~/projects/${project}/results/${gse}/
+# once all the fastq.gz files are checked: rm -r the SRR prefetch directories and ./tmp_fasterq (absolute paths)
 
-# 3. QC/Trim fastq files using 01_trim_fastq_files.py 
-source ~/conda_config.sh 
+# 3. QC/Trim fastq files using 01_trim_fastq_files.py
+source ~/conda_config.sh
 conda activate mnase_env
 cd ~/projects/${project}/results/${gse}/
 ls -lha ~/projects/datashare/${gse}/raw/*.fastq.gz
 ## set targets in 01_trim_fastq_files.py, then launch pipeline on a node:
 snakemake -k -s 01_trim_fastq_files.py --cores 16 -pn
-## or on the dahu cluster:
-snakemake -k -s 01_trim_fastq_files.py --jobs 50 --cluster "oarsub --project epimed -l nodes=1/core={threads},walltime=6:00:00 "  --latency-wait 60 -pn
+# on DRAC
+snakemake -k -s 01_trim_fastq_files.py --jobs 100  --cluster "sbatch --account=def-trasler --time=6:0:0 --mem-per-cpu=3G --nodes=1 --ntasks=1 --cpus-per-task={threads} "  --latency-wait 60 -pn
+## TRIMMING: trimno (decision of 2026-11-27, as chip_histurn), i.e. 01_trim_fastq_files.py = fastqc only, default targets.
+## Known caveat: reads are 2 x 151 bp on MNase fragments; fragments shorter than ~150 bp (mono- and sub-nucleosomes) carry adapter at the
+## 3' end of their reads and bowtie2 --end-to-end may fail to align these pairs (GEO: the authors removed adapters with cutadapt).
+## To check after alignment: overall alignment rate (bowtie2 logs) and fragment length distribution (02_fraglen.Rmd).
+## Alternative if needed: trim30 (fastx_trimmer -l 30, rule trim_fastxtoolkit commented out in 01_trim_fastq_files.py, ${gsm}_trim30.info).
 
-# 4. Design. Link here samples and fastqz unsing .info file...
-## SR or PE?
-ls -lha ~/projects/datashare/${gse}/raw/
-if [[ -f ${srr}_2.fastq || -f ${srr}_2.fastq.gz ]]; then
-  sequencing_read_type=PE
-else
-  sequencing_read_type=SR
-fi
-echo $sequencing_read_type
-## metadata linking sample and raw files
-gsms=`cat ~/projects/datashare/platforms/SRA_Accessions_${srp}.tab | grep RUN | grep ${srp} | cut -f10 | cut -f1 -d_ | uniq`
-echo $gsms
-echo $gsms | wc
+# 4. Design. Link here samples and fastqz using .info file...
+## samples.R (GSM, in the order of GSE310360_design.tsv) is written from the GEO series; one .info per GSM from the design table:
+## the runs of a GSM (column run, ;-separated if several) are joined by commas, as bowtie2 takes them (-1 a_1,b_1 -2 a_2,b_2)
+cat samples.R
 cd ~/projects/datashare/${gse}/
-for gsm in $gsms
+rawdir=/home/chuffarf/projects/datashare/${gse}/raw
+tail -n +2 ~/projects/${project}/results/${gse}/GSE310360_design.tsv | cut -f1,2 | while read gsm runs
 do
-  echo ${gsm}  
-  srrs=`cat ~/projects/datashare/platforms/SRA_Accessions_${srp}.tab | grep RUN | grep ${gsm} | cut -f1 | grep SRR | sort`
-  echo ${srrs}    
-  if [[ $sequencing_read_type == PE ]]; then
-    # PE
-    echo PE    
-    echo " -1 /home/chuffarf/projects/datashare/${gse}/raw/`echo $srrs | sed 's/ /_1\.fastq\.gz,raw\//g'`_1_fastxtrimf30.fastq.gz -2 /home/chuffarf/projects/datashare/${gse}/raw/`echo $srrs | sed 's/ /_1\.fastq\.gz,raw\//g'`_2_fastxtrimf30.fastq.gz " > ${gsm}_trim30.info
-  else
-   #  # # SR
-   echo SR
-    echo " -U /home/chuffarf/projects/datashare/${gse}/raw/`echo $srrs | sed 's/ /_1\.fastq\.gz,raw\//g'`_fastxtrimf30.fastq.gz " > ${gsm}_trim30.info
-  fi
+  r1=`echo ${runs} | tr ';' '\n' | sed "s|^|${rawdir}/|; s|$|_1.fastq.gz|" | paste -sd,`
+  r2=`echo ${runs} | tr ';' '\n' | sed "s|^|${rawdir}/|; s|$|_2.fastq.gz|" | paste -sd,`
+  echo " -1 ${r1} -2 ${r2} " > ${gsm}_trimno.info
+  # if trim30: same with _1_fastxtrimf30.fastq.gz / _2_fastxtrimf30.fastq.gz, into ${gsm}_trim30.info
 done
-cat  *_trim30.info
-## and set samples there:
+ls *_trimno.info | wc -l   # 15 expected
+cat *_trimno.info
 cd ~/projects/${project}/results/${gse}/
-echo "samples = c("         >  samples.R                                                                    
-for gsm in $gsms                                                        
-do                                                        
-  echo "  '${gsm}',     "   >> samples.R                                                                
-done                                                        
-echo ")           "         >> samples.R                                                         
-cat samples.R                                                        
-# or previouly done in design.sh and then:
-# cp samples.template.R samples.R 
-
+## generic version (samples deduced from raw/<sample>_R1.fastq.gz, see chip_histurn/00_custom_preprocessing.sh)
+# samples=`ls ${rawdir}/*_R1.fastq.gz | xargs -n1 basename | sed 's/_R1\.fastq\.gz$//' | sort -u`
 
 ## 5. Align and wiggle
 cd ~/projects/${project}/results/${gse}/
-## set targets in 02_align_fastq_files.py, then launch pipeline on a node:
+## set targets in 02_align_fastq_files.py (trim "no" or "30", see step 3), then launch pipeline on a node:
 snakemake -k -s 02_align_fastq_files.py --cores 16 -pn
-## or on the dahu cluster:
-snakemake -k -s 02_align_fastq_files.py --jobs 50 --cluster "oarsub --project epimed -l nodes=1/core={threads},walltime=6:00:00 "  --latency-wait 60 -pn
+# on DRAC
+snakemake -k -s 02_align_fastq_files.py --jobs 200  --cluster "sbatch --account=def-trasler --time=6:0:0 --mem-per-cpu=3G --nodes=1 --ntasks=1 --cpus-per-task={threads} "  --latency-wait 60 -pn
 ## QC is there:
-echo ${project}/results/${study}/multiqc_notrim.html
+echo ${project}/results/${gse}/multiqc_notrim.html
+
+## 6. Biostat, QC
+echo '
+COMPUTEFRAGESIZE = TRUE ;
+rmarkdown::render("02_fraglen.Rmd")
+' | Rscript -
+
+echo '
+COUNT = TRUE ;
+prefix="tiles5000"   ; rmarkdown::render("03_count.Rmd", output_file=paste0("03_count_", prefix, ".html"))
+' | Rscript -
+
+
+## 7. Peak calling
+## 03_peak_calling.py: pooled fragments, one pool per sample group (no samtools merge of bams):
+##   bam -> filtered fragments (BEDPE: proper pairs, MAPQ >= 30, |tlen| < 500) -> per-sample subsampling (nfrag // n samples of the group)
+##   -> one pool per group (same number of fragments per group) -> macs3 narrow (--call-summits) and broad peaks on each ChIP pool,
+##   the input pool as control, at q < 1e-3 ... 1e-99 -> centered-fragment bigwigs (CPM) of each pool
+## custom part (included by 03_peak_calling.py): the sample groups, in 03_peak_calling_groups.py, from the template of the default study
+##   groups: {group: [samples]}, "input" = the control group; chips: the groups whose peaks are called (all but "input")
+cd ~/projects/${project}/results/${gse}/
+cp 03_peak_calling_groups.GSE310360.py 03_peak_calling_groups.py   # then edit groups (and chips) for a new study
+cat 03_peak_calling_groups.py
+## outputs: datashare/${gse}/pool<group>_n<nfrag>.bedpe.gz and _cr_CPM.bw,
+##   macs3_output/<chip>_<narrow|broad><q>_peaks.<narrow|broad>Peak (e.g. macs3_output/H3K4me3_narrow1.00e-10_peaks.narrowPeak)
+## caveat: the features of step 8 (99_peaks.Rmd, 99_fatpeaks.Rmd) still read macs3_output_merged/mrg<q>_peaks.narrowPeak (one pool, no mark):
+##   to adapt (e.g. a prefix per mark) before the differential analysis of this study
+## launch pipeline on a node:
+snakemake -k -s 03_peak_calling.py --cores 16 -pn
+# on DRAC
+snakemake -k -s 03_peak_calling.py --jobs 200  --cluster "sbatch --account=def-trasler --time=6:0:0 --mem-per-cpu=3G --nodes=1 --ntasks=1 --cpus-per-task={threads} "  --latency-wait 60 -pn
+
+# hack (TODO: solve it)
+cd ~/projects/${project}/results/${gse}/macs3_output                 
+ln -s H3K4me3_narrow1.00e-10_peaks.narrowPeak  mrg1.00e-10_peaks.narrowPeak                                           
+ln -s H3K4me3_narrow1.00e-25_peaks.narrowPeak  mrg1.00e-25_peaks.narrowPeak                                           
+ln -s H3K4me3_narrow1.00e-3_peaks.narrowPeak   mrg1.00e-3_peaks.narrowPeak                 
+ln -s H3K4me3_narrow1.00e-50_peaks.narrowPeak  mrg1.00e-50_peaks.narrowPeak                                           
+ln -s H3K4me3_narrow1.00e-5_peaks.narrowPeak   mrg1.00e-5_peaks.narrowPeak                 
+ln -s H3K4me3_narrow1.00e-99_peaks.narrowPeak  mrg1.00e-99_peaks.narrowPeak                                           
+cd ~/projects/${project}/results/${gse}/
+
+## 8. Differential analysis
+## snakemake 04_differential_analysis.py: set prefixes, model_func_names, models (formulas on the columns of e, exp_grp.R) and pval_threshs there
+##   count (03_count.Rmd) -> features_classes (04_features_classes.Rmd) -> da / da_lf (04_da.Rmd, DESeq2, ewas4combp bed, lfmm latent factors)
+##   -> combp (04_combp.Rmd: comb-p DER per seed threshold, and enrichment of the windows p < seed and DER of this seed:
+##      cytobands, ChromHMM states, repeats, GO; der_classes_*, der_go_*, der_repeats_*_<thresh>.tsv) -> models (04_models.Rmd, all the models of a prefix)
+## features_classes needs the EpiMap and cCRE files (local only): on the cluster, copy features_classes_<prefix>*.tsv there,
+##   newer than pf_<prefix>.rds, so that the rule is not run
+## FORCE: snakemake -R <rule> (e.g. -R count to recount and redo everything downstream, -R da to redo the models)
+## after a killed run: --rerun-incomplete
+cd ~/projects/${project}/results/${gse}/
+snakemake -k -s 04_differential_analysis.py --cores 16 -pn
+# on DRAC
+snakemake -k -s 04_differential_analysis.py --jobs 50 --cluster "sbatch --account=def-trasler --time=6:0:0 --mem-per-cpu=3G --nodes=1 --ntasks=1 --cpus-per-task={threads} " --latency-wait 60 -pn
+## DAG of the rules
+snakemake -s 04_differential_analysis.py --rulegraph | dot -Tpdf > dag_rules.pdf
+
+
+
+
 
 # bed form gft
 # gffread /home/chuffarf/projects/datashare/genomes/Candida_albicans/IAB/SC5314.A22.haplo/Annotation/Genes/genes.gff -T -o /home/chuffarf/projects/datashare/genomes/Candida_albicans/IAB/SC5314.A22.haplo/Annotation/Genes/genes.gtf

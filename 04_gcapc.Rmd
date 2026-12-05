@@ -1,0 +1,749 @@
+---
+title: "GC bias normalization of the peaks with the gcapc mixture model fitted on tiles"
+author: "Florent Chuffart"
+date: "`r Sys.Date()`"
+output:
+  rmarkdown::html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+---
+
+```{r header, child="header.Rmd"}
+```
+
+```{r params}
+if (!exists("tile_prefix")) {tile_prefix = "tiles1000"}   # tiles counted by 03_count.Rmd (raw_counts_<tile_prefix>.rds, else <tile_prefix>_count.txt)
+if (!exists("peak_prefix")) {peak_prefix = "peaks10"}     # features to normalize (raw_counts_<peak_prefix>.rds, pf_<peak_prefix>.rds)
+if (!exists("gcrange"))     {gcrange = c(.3, .8)}         # GC range of the tiles used to fit the mixture (gcapc default)
+if (!exists("n_em"))        {n_em = 100000}               # tiles drawn at random per sample for the EM (gcapc draws 5% of the genome)
+if (!exists("n_check"))     {n_check = 100000}            # peaks drawn at random per sample for the check of the correction
+if (!exists("seed"))        {seed = 1}
+```
+
+```{r fig_helpers}
+# figure numbers and panel letters: fig() in the legend text before a figure chunk returns the next number and resets the letters;
+# pl() after each plot() writes the next letter (a, b, ...; continues over the pages of a multi-page figure) in the top left corner of the panel
+fig_i = 0; pan_i = 0
+fig = function() {fig_i <<- fig_i + 1; pan_i <<- 0; fig_i}
+pl = function(line = par("mar")[3] - 1.3) {
+  pan_i <<- pan_i + 1
+  lab = if (pan_i <= 26) letters[pan_i] else paste0(letters[(pan_i - 1) %/% 26], letters[(pan_i - 1) %% 26 + 1])
+  mtext(lab, side = 3, line = line, at = grconvertX(.02, "nfc", "user"), adj = 0, font = 2, cex = 1.3)
+}
+```
+
+- `tile_prefix` = "`r tile_prefix`", `peak_prefix` = "`r peak_prefix`", `gcrange` = `r gcrange`, `n_em` = `r n_em`, `n_check` = `r n_check`, `seed` = `r seed`.
+- Outputs:
+  - `gcapc_curves_<tile_prefix>_<peak_prefix>.rds`: per sample, the background and signal curves of the mixture fitted on the tiles, the curve of the peaks, and their slopes;
+  - `nf_gcapc_<tile_prefix>_<peak_prefix>.rds`: matrix of normalization factors (features x samples) for DESeq2.
+  Both depend on the two prefixes (rows: the peaks; GC curves: the tiles), hence both in the names.
+
+```
+tile_prefix = "tiles1000"; peak_prefix = "peaks10"; rmarkdown::render("03_gcapc.Rmd", output_file = "03_gcapc.html")
+```
+
+Use in `04_da.Rmd` (instead of the size factors), on the samples of the model, rows centred again on these samples:
+
+```
+tile_prefix = "tiles1000"   # tiles whose mixture gave the GC curves
+nf = readRDS(paste0("nf_gcapc_", tile_prefix, "_", prefix, ".rds"))[rownames(dds), colnames(dds)]
+nf = nf / exp(rowMeans(log(nf)))
+DESeq2::normalizationFactors(dds) = nf
+```
+
+# Context
+
+## The GC bias in ChIP-seq
+
+The GC content of a region changes its coverage (PCR amplification, fragmentation, sequencing), and the way it changes it differs from one library to another.
+In our data, the coverage of the background increases with GC in some samples and decreases in others (`gc_slope`, `03_gc_slope.Rmd`).
+When this GC dependence differs between groups or batches, it creates false differences: in the CP vs SD models without GC correction, the sign of most differentially enriched regions is predicted by their GC content.
+
+Correcting the peaks with the slope of the background (`gc_slope`) over-corrects them: the peaks follow only part of the background slope (regression slope about 0.4, `report/gc_tiles1000_peaks_all.R`).
+
+## The method of origin: gcapc
+
+> Teng M, Irizarry RA. Accounting for GC-content bias reduces systematic errors and batch effects in ChIP-seq data. *Genome Research* 2017; 27(11): 1930-1938. doi:[10.1101/gr.220673.117](https://doi.org/10.1101/gr.220673.117). R/Bioconductor package [`gcapc`](https://bioconductor.org/packages/gcapc/).
+
+On ENCODE ChIP-seq of transcription factors (CTCF, POLR2A, YY1, EP300, GATA2), the same cell lines processed by three laboratories show GC effects of opposite signs, which leads to peaks called by one laboratory only and to batch effects.
+Correcting the GC content naively would remove true signal, because binding sites are more frequent in GC-rich regions (promoters).
+Their solution:
+
+1. **Effective GC content** of a genomic window: GC weighted over the window and its flanks (fragments of a binding site overlap its flanks), with a trapezoidal weight; the binding width and the window size are estimated per sample from the cross-correlation of the two strands.
+2. **Mixture model**, per sample: each window is background or signal (binding site); the counts of each component follow a negative binomial with `log(mean) = mu + f(GC)`, `f` a natural spline (`ns(gc, df = 2)` in the code): **two GC curves**, one for the background (`f0`) and one for the signal (`f1`). Fitted by EM on a random 5% of the genome.
+3. **Correction**: counts divided by `exp((1 - Z) f0(GC) + Z f1(GC))`, `Z` being the probability of the window to be signal (`refineSites`, for predefined regions; each curve divided by its median). For peak calling (`gcapcPeaks`), an SPP-like enrichment score is computed on counts corrected with `f0`, and p-values are obtained by permutation of the read starts.
+
+Results: after correction, the samples cluster by cell line instead of laboratory, the peaks called by one laboratory only decrease, and false positives (peaks without CTCF motif) decrease.
+
+## Limits announced by the authors
+
+- Tested on **punctate** data sets only (transcription factors, short and marked peaks): "We do not yet recommend our method for broad peak data sets such as histone modifications. Extending our GC-bias adjusting method to these data sets is the subject of future work."
+- The p-values of the permutation procedure (peak calling) "are based on several assumptions that are hard to test empirically" and do not account for the selection process.
+- If the fitted curves are flat, a GC correction is not necessary (they suggest to look at the fits first).
+
+H3K4me3 is a histone mark, narrow among histone marks (1-2 kb peaks at promoters) but not punctate like CTCF: this is why the correction is checked empirically here (last sections).
+
+# Method
+
+## Adaptations
+
+| | gcapc | here |
+|---|---|---|
+| units fitted | windows of the binding width (100-250 bp), 5% of the genome | tiles of `tile_prefix` (1 kb by default), `n_em` drawn per sample |
+| counts | 5' ends of the reads, per strand, duplicates removed | read pairs (fragments) overlapping the tile (`featureCounts`, `03_count.Rmd`) |
+| GC | effective GC (window + flanks, trapezoidal weight) | plain GC of the tile |
+| starting values of the EM | `mu0` = 1, `mu1` = 50, `p` = 0.02 (`gcEffects`) or 0.2 (`refineSites`) | `mu0` = median, `mu1` = 90th percentile of the counts, `p` = 0.2 |
+| correction | adjusted counts, `exp((1 - Z) f0 + Z f1)` | normalization factors for DESeq2, signal curve `f1` only (peaks: `Z` = 1) |
+| use | peak calling, quantification of predefined regions | differential analysis of predefined peaks (`peak_prefix`) |
+
+Why 1 kb tiles: they have a fixed width and contain both background and signal (the mixture needs both: fitted on the peaks only or on the background tiles only, it collapses to one component).
+Their GC covers the GC range of the peaks (5 kb tiles average the GC: GC-rich peaks would be outside their range, and the GC of a CGI peak differs by +0.15 from the GC of its 5 kb tile, +0.04 for 1 kb tiles).
+
+## Steps
+
+1. **Tiles**: the tiles of `tile_prefix`, autosomes only, no overlap with an assembly gap (`gap_hg38.txt.gz`) or the ENCODE blacklist (`hg38-blacklist.v2.bed.gz`), <= 10% N. GC = (G + C) / (A + C + G + T).
+2. **Mixture, per sample** (EM loop of `gcapc::refineSites`, model `nbinom`), on `n_em` tiles of GC in `gcrange` drawn at random:
+   - start: one constant mean per component (`mu0`, `mu1`), `theta` = mean;
+   - E step: probability `Z` of each tile to be signal, from the negative binomial densities of its count under the two components (`dnbinom`);
+   - M step: one `MASS::glm.nb(y ~ ns(gc, df = 2))` per component, on the tiles with `Z < 0.5` (background) and `Z >= 0.5` (signal); `p` = (2 + sum(Z)) / (4 + n);
+   - stop: relative increase of the log-likelihood < 1e-4, 100 iterations, or one component with < 0.05% of the tiles (as gcapc).
+   The curves are predicted on a GC grid (step 0.005). Their **slope** is the log2 of the fitted mean per +0.1 GC between GC 0.35 and 0.65 (same unit as `gc_slope`).
+3. **Correction factor of a peak**: `gm[w, s]` = expected count of a signal tile of sample `s` at the GC of peak `w` (signal curve, linear interpolation of its log on the grid; GC outside `gcrange` set to the ends).
+   Only the shape of the curve matters: a factor common to all the peaks of a sample is absorbed by the size factor, a factor common to all the samples of a peak by its intercept.
+4. **Normalization factors**: size factors (median of ratios) recomputed on `counts / gm`, then `nf = gm x sf`, rows centred (geometric mean 1), as recommended by DESeq2 for gene x sample normalization factors (`?DESeq2::normalizationFactors`). Principle, effect on two extreme samples and limits: section Normalization factors of the peaks.
+5. **Checks** (sections 6 and 7):
+   - curve of the peaks of each sample: one `glm.nb` with a natural spline of GC and an offset `log(width / 1000)` (counts per 1 kb, comparable with the tiles), no mixture;
+   - the correction is relevant if the slope of the peaks follows the slope of the signal curve from one sample to another (regression slope close to 1, high correlation), better than the background slope or `gc_slope`;
+   - after correction, the slope of the peaks should no longer vary between samples (a common slope, the same for all samples, is absorbed by DESeq2).
+
+```{r samples, child="samples.Rmd"}
+```
+
+# GC content of the reads
+
+GC content of the raw reads, from FastQC (`multiqc_notrim_data/fastqc_per_sequence_gc_content_plot_Percentages.txt`: per fastq, % of the reads per % GC of the read).
+FastQC reports an integer mean %GC (`mqc_fq_pct_gc`); here the mean %GC of a sample (`read_gc`) is recomputed from this distribution, mean of R1 and R2 if PE, to keep the decimals.
+The reads include the ChIP signal: their GC content mixes the GC bias of the library and the GC content of the enriched regions (signal-to-noise ratio).
+
+```{r read_gc, results="verbatim"}
+gc_file = "multiqc_notrim_data/fastqc_per_sequence_gc_content_plot_Percentages.txt"
+if (file.exists(gc_file)) {
+  gcd = read.table(gc_file, sep = "\t", header = TRUE, check.names = FALSE, quote = "", comment.char = "", colClasses = "character")
+  gcd = gcd[grepl("_R[12]$", gcd$Sample), ]
+  gc_pct = as.numeric(colnames(gcd)[-1])
+  gc_dist = t(apply(gcd[, -1], 1, function(x) as.numeric(sub("^\\(.*, *(.*)\\)$", "\\1", x))))   # cells "(gc, %)": keep the %
+  gc_dist[is.na(gc_dist)] = 0; gc_dist = gc_dist / rowSums(gc_dist) * 100
+  rownames(gc_dist) = gcd$Sample; colnames(gc_dist) = gc_pct
+  gc_gsm = sub("(_trim[^_]*)?_R[12]$", "", gcd$Sample)                                             # <sample>_R1 or <sample>_trimno_R1
+  rgc = tapply(as.vector(gc_dist %*% gc_pct / 100), gc_gsm, mean)
+  e$read_gc = as.vector(rgc[e$gsm])
+  print(paste0("samples with a GC distribution: ", sum(!is.na(e$read_gc)), " / ", nrow(e)))
+  print(summary(e$read_gc))
+} else {
+  print(paste0("no file ", gc_file))
+}
+```
+
+**Figure `r fig()`.** a: distribution of the GC content of the R1 reads, one line per sample, coloured by the first categorical factor of interest (`factoi`); b: distribution between samples of the mean %GC of the reads (`read_gc`).
+
+```{r read_gc_plot, fig.width=10, fig.height=5}
+if ("read_gc" %in% colnames(e)) {
+  fac1 = head(Filter(function(v) !is.numeric(e[[v]]) && length(unique(na.omit(e[[v]]))) %in% 2:8, intersect(if (exists("factoi")) factoi else c(), colnames(e))), 1)
+  g1 = if (length(fac1)) droplevels(factor(e[[fac1]], exclude = NULL)) else factor(rep("all", nrow(e)))
+  names(g1) = e$gsm
+  pal1 = setNames(c("#2a78d6", "#eb6834", "#1baf7a", "#8e5cd9", "#c23b75", "#7a7a7a", "#d4a017", "#5b3a1e")[seq_along(levels(g1))], levels(g1))
+  r1 = grepl("_R1$", rownames(gc_dist)) & gc_gsm %in% e$gsm
+  layout(matrix(1:2, 1), respect = TRUE); par(cex = 1, las = 1, mgp = c(2.6, .7, 0), mar = c(4.2, 4.3, 2.4, .8))
+  plot(0, type = "n", xlim = c(15, 85), ylim = c(0, max(gc_dist[r1, ])), xlab = "GC content of the read (%)", ylab = "% of the reads", main = "GC of the reads (R1)")
+  for (i in which(r1)) lines(gc_pct, gc_dist[i, ], col = adjustcolor(pal1[g1[gc_gsm[i]]], .6), lwd = 1)
+  pl()
+  legend("topright", levels(g1), col = pal1, lwd = 2, bty = "n", cex = .75, title = if (length(fac1)) fac1 else NULL)
+  hist(e$read_gc, breaks = 20, col = "grey80", border = "white", xlab = "mean GC of the reads (%)", ylab = "number of samples", main = sprintf("read_gc: median %.2f%%, IQR %.2f", median(e$read_gc, na.rm = TRUE), IQR(e$read_gc, na.rm = TRUE)))
+  rug(e$read_gc)
+  pl()
+}
+```
+
+**Figure `r fig()`.** Association of the mean %GC of the reads (`read_gc`) with each factor of interest (`factoi`, `exp_grp.R`), one panel per factor.
+Factor: boxplot per level, share of variance explained (R2 of `lm`) and Kruskal-Wallis p-value; numeric variable: scatter plot, Pearson r and Spearman p-value.
+
+```{r read_gc_factoi, fig.width=10, fig.height=5, results="verbatim"}
+fois = intersect(if (exists("factoi")) factoi else c(), colnames(e))
+if (!"read_gc" %in% colnames(e) || length(fois) == 0) {print("no read_gc or no factor of interest (factoi) in e")} else {
+  assoc_gc = list()
+  for (j in seq_along(fois)) {
+    v = fois[j]
+    if (j %% 2 == 1) {layout(matrix(1:2, 1), respect = TRUE); par(cex = 1, las = 1, mgp = c(2.6, .7, 0), mar = c(5.5, 4.3, 3.2, .5))}
+    x = e[[v]]; if (is.character(x) || is.logical(x)) x = as.factor(x)
+    yy = e$read_gc; k = !is.na(x) & !is.na(yy)
+    if (is.factor(x)) {
+      xf = droplevels(x[k])
+      r2 = summary(lm(yy[k] ~ xf))$r.squared; p = kruskal.test(yy[k], xf)$p.value
+      boxplot(yy[k] ~ xf, col = "grey90", xlab = "", ylab = "mean GC of the reads (%)", las = 2, main = sprintf("%s: R2 %.2f, KW p = %.1e", v, r2, p), cex.main = .9); pl()
+      stripchart(yy[k] ~ xf, vertical = TRUE, method = "jitter", pch = 16, cex = .5, col = adjustcolor("#2a78d6", .5), add = TRUE)
+      assoc_gc[[v]] = data.table::data.table(factor = v, type = "factor", n = sum(k), levels = nlevels(xf), R2 = round(r2, 3), r = NA_real_, p = signif(p, 3))
+    } else {
+      r = cor(x[k], yy[k]); p = cor.test(x[k], yy[k], method = "spearman", exact = FALSE)$p.value
+      plot(x[k], yy[k], pch = 16, cex = .7, col = adjustcolor("#2a78d6", .6), xlab = v, ylab = "mean GC of the reads (%)", main = sprintf("%s: r = %.2f, Spearman p = %.1e", v, r, p), cex.main = .9); pl()
+      abline(lm(yy[k] ~ x[k]), lwd = 2)
+      assoc_gc[[v]] = data.table::data.table(factor = v, type = "numeric", n = sum(k), levels = NA_integer_, R2 = round(r^2, 3), r = round(r, 3), p = signif(p, 3))
+    }
+  }
+  if (length(fois) %% 2 == 1) plot.new()   # empty last panel: keeps the panels of the same width
+  print(data.table::rbindlist(assoc_gc))
+}
+```
+
+# Tiles
+
+```{r tiles, results="verbatim"}
+suppressMessages({library(data.table); library(GenomicRanges); library(Rsamtools)})
+if (!exists("mreadRDS")) {mreadRDS = memoise::memoise(readRDS, cache = cachem::cache_mem(max_size = 10*1024 * 1024^2))}
+f = paste0("datashare/", gse, "/raw_counts_", tile_prefix, ".rds")
+if (file.exists(f)) {
+  m = mreadRDS(f)[, e$gsm]
+  pf = mreadRDS(paste0("datashare/", gse, "/pf_", tile_prefix, ".rds"))[rownames(m), ]
+  tgr = GRanges(pf$chr, IRanges(pf$start, pf$end))
+} else {
+  # raw counts not exported (03_count.Rmd not rendered for this prefix): featureCounts table, only the columns of the samples
+  hd = strsplit(readLines(paste0(tile_prefix, "_count.txt"), n = 2)[2], "\t")[[1]]
+  cols = c(2:4, match(e$gsm, sub("_end-to-end.*", "", basename(hd))))
+  ct = fread(paste0(tile_prefix, "_count.txt"), skip = 2, header = FALSE, select = cols, col.names = c("chr", "start", "end", e$gsm))
+  tgr = GRanges(ct$chr, IRanges(ct$start, ct$end))
+  m = as.matrix(ct[, e$gsm, with = FALSE]); rm(ct)
+}
+colnames(m) = rownames(e)
+chrs = paste0("chr", 1:22)
+gap = fread("~/projects/datashare/genomes/Homo_sapiens/UCSC/hg38/gap_hg38.txt.gz"); gap = GRanges(gap$V2, IRanges(gap$V3 + 1, gap$V4))
+bl = fread("~/projects/datashare/genomes/Homo_sapiens/UCSC/hg38/hg38-blacklist.v2.bed.gz"); bl = GRanges(bl$V1, IRanges(bl$V2 + 1, bl$V3))
+ok = which(as.character(seqnames(tgr)) %in% chrs & !overlapsAny(tgr, gap) & !overlapsAny(tgr, bl))
+fa = FaFile(paste0("datashare/genomes/", species, "/", annotation, "/", version, "/Sequence/WholeGenomeFasta/genome.fa"))
+gc_tiles = rep(NA_real_, length(ok))
+for (b in split(seq_along(ok), ceiling(seq_along(ok) / 200000))) {
+  lf = Biostrings::letterFrequency(scanFa(fa, tgr[ok[b]]), c("A", "C", "G", "T"))
+  n = rowSums(lf); gc_tiles[b] = ifelse(n >= .9 * width(tgr[ok[b]]), (lf[, 2] + lf[, 3]) / n, NA)   # tiles with > 10% N left out
+}
+k = !is.na(gc_tiles); ok = ok[k]; gc_tiles = gc_tiles[k]
+m = m[ok, ]
+print(paste0("tiles: ", length(tgr), ", kept: ", length(ok), ", in gcrange: ", sum(gc_tiles >= gcrange[1] & gc_tiles <= gcrange[2])))
+print(round(quantile(gc_tiles, c(0, .01, .05, .5, .95, .99, 1)), 3))
+```
+
+# Mixture model
+
+```{r em, results="verbatim"}
+# gcapc mixture: EM loop of gcapc::refineSites (model nbinom); returns the fitted background (m0) and signal (m1) models
+em_gcapc = function(y, gc, gcrange, n, p = .2, converge = 1e-4) {
+  idx = which(gc >= gcrange[1] & gc <= gcrange[2] & !is.na(y)); idx = idx[sample.int(length(idx), min(n, length(idx)))]
+  dat = data.frame(y = y[idx], gc = gc[idx])
+  mu0 = max(median(dat$y), .5); mu1 = max(quantile(dat$y, .9), 2 * mu0); th0 = mu0; th1 = mu1   # starting values (see Method)
+  lp = function(a) pmax(a, -700)                                                                   # avoids -Inf * 0 in the log-likelihood
+  logp1 = dnbinom(dat$y, size = th1, mu = mu1, log = TRUE); logp0 = dnbinom(dat$y, size = th0, mu = mu0, log = TRUE)
+  z = 1 / (1 + exp(logp0 - logp1) * (1 - p) / p); llf = sum(z * (lp(logp1) + log(p)) + (1 - z) * (lp(logp0) + log(1 - p))); llgap = llf; i = 0
+  while (abs(llgap) > abs(llf) * converge && i < 100) {
+    p = (2 + sum(z)) / (2 * 2 + length(z))
+    m0 = suppressWarnings(MASS::glm.nb(y ~ splines::ns(gc, df = 2), data = dat[z < .5, ], init.theta = th0))
+    m1 = suppressWarnings(MASS::glm.nb(y ~ splines::ns(gc, df = 2), data = dat[z >= .5, ], init.theta = th1))
+    th0 = m0$theta; th1 = m1$theta
+    logp1 = dnbinom(dat$y, size = th1, mu = predict(m1, dat, type = "response"), log = TRUE)
+    logp0 = dnbinom(dat$y, size = th0, mu = predict(m0, dat, type = "response"), log = TRUE)
+    z = 1 / (1 + exp(logp0 - logp1) * (1 - p) / p)
+    if (sum(z >= .5) < length(z) * 5e-4 | sum(z < .5) < length(z) * 5e-4) break   # one component (almost) empty: stop, as gcapc
+    lli = sum(z * (lp(logp1) + log(p)) + (1 - z) * (lp(logp0) + log(1 - p))); llgap = lli - llf; llf = lli; i = i + 1
+  }
+  list(m0 = m0, m1 = m1, share1 = mean(z >= .5), iter = i)
+}
+slope = function(f) unname(diff(log2(f(c(.35, .65)))) / 3)   # log2 of the fitted mean per +0.1 GC, between GC 0.35 and 0.65
+gx = seq(gcrange[1], gcrange[2], by = .005)
+# one sample: mixture fit, curves on gx and slopes (only these are returned, not the glm objects, to keep the cache small)
+# seed set inside, so that a sample gives the same result whatever the order or the number of samples
+fit_tiles = function(y, gc, gcrange, n, seed, gx) {
+  set.seed(seed)
+  f = em_gcapc(y, gc, gcrange, n)
+  list(curve = data.table(gc = gx, background = predict(f$m0, data.frame(gc = gx), type = "response"), signal = predict(f$m1, data.frame(gc = gx), type = "response")),
+    slope = data.table(em_iter = f$iter, signal_share = f$share1,
+      background_slope = slope(function(x) predict(f$m0, data.frame(gc = x), type = "response")),
+      signal_slope = slope(function(x) predict(f$m1, data.frame(gc = x), type = "response"))))
+}
+if (!exists("mfit_tiles")) {mfit_tiles = memoise::memoise(fit_tiles, cache = cachem::cache_mem(max_size = 10*1024 * 1024^2))}
+curves = list(); slopes = list()
+for (s in rownames(e)) {
+  r = mfit_tiles(m[, s], gc_tiles, gcrange, n_em, seed, gx)
+  curves[[s]] = data.table(sample = s, r$curve)
+  slopes[[s]] = data.table(sample = s, r$slope)
+}
+curves = rbindlist(curves); slopes = rbindlist(slopes)
+# signal-to-noise ratio of the mixture at GC 0.5: log2(signal / background)
+slopes[, snr_gc50 := curves[, .(snr = log2(signal / background)[which.min(abs(gc - .5))]), by = sample][match(slopes$sample, sample), snr]]
+print(summary(slopes[, .(em_iter, signal_share, background_slope, signal_slope)]))
+```
+
+Samples for which the mixture (almost) failed (signal component with < 1% of the tiles: their signal curve rests on few tiles, check them on the density maps):
+
+```{r em_fail, results="verbatim"}
+print(slopes[signal_share < .01])
+```
+
+# Normalization factors of the peaks
+
+Peaks of `peak_prefix`: raw counts (`raw_counts_<peak_prefix>.rds`, `03_count.Rmd`), coordinates, GC and width.
+
+```{r peaks, results="verbatim"}
+cnt = mreadRDS(paste0("datashare/", gse, "/raw_counts_", peak_prefix, ".rds"))[, e$gsm]
+colnames(cnt) = rownames(e)
+pk = mreadRDS(paste0("datashare/", gse, "/pf_", peak_prefix, ".rds"))[rownames(cnt), ]
+pgr = GRanges(pk$chr, IRanges(pk$start, pk$end))
+gc_peaks = rep(NA_real_, length(pgr))
+for (b in split(seq_along(pgr), ceiling(seq_along(pgr) / 200000))) {
+  lf = Biostrings::letterFrequency(scanFa(fa, pgr[b]), c("A", "C", "G", "T"))
+  gc_peaks[b] = (lf[, 2] + lf[, 3]) / pmax(rowSums(lf), 1)
+}
+wpk = width(pgr)
+print(paste0("features: ", nrow(cnt), ", median width: ", median(wpk), " bp, GC outside gcrange (curve set to its ends): ", round(100 * mean(gc_peaks < gcrange[1] | gc_peaks > gcrange[2]), 1), "%"))
+```
+
+## Principle
+
+**What DESeq2 does with normalization factors.** In DESeq2, the count of feature `i` in sample `j` is modelled as negative binomial with mean
+`mu_ij = s_ij x q_ij`, where `q_ij` is proportional to the "true" quantity of the feature (the one compared between groups, `log2 q_ij = X_j beta_i`) and `s_ij` is the normalization factor.
+By default, `s_ij = sf_j`: one size factor per sample, the same for all its features (sequencing depth, enrichment efficiency).
+With `normalizationFactors(dds) = nf`, `s_ij = nf_ij`: one factor per feature **and** per sample. The model then estimates the l2fc on `counts / nf` instead of `counts / sf`: what is in `nf` is considered as technical and removed from the comparison. The counts themselves are not modified (DESeq2 needs integer counts).
+
+**Figure `r fig()`. The two extreme samples, tiles.** The samples with the lowest (blue, a) and the highest (orange, b) signal slope, one panel each: density of their 1 kb tiles (darker = more tiles, square root scale) and the two curves of the mixture fitted on these tiles (section Mixture model), background `f0_j` (dashed) and signal `f1_j` (solid), `j` being the sample. Most tiles are background (dense core, around `f0_j`); the signal curve follows the light upper tail, the tiles with H3K4me3. It is this signal curve `f1_j`, specific to each sample, that goes into `nf` (below).
+
+```{r extremes_tiles, fig.width=10, fig.height=5}
+# the two extreme samples (lowest and highest signal slope), used again in the next figure
+s2 = slopes$sample[order(slopes$signal_slope)][c(1, nrow(slopes))]
+col2 = setNames(c("#6fa4e6", "#f2955f"), s2); col2d = setNames(c("#0b3d91", "#a33a0f"), s2)   # light inks for the densities, dark for the lines
+xl = c(.25, .85); nbin = 70
+yl = c(0, ceiling(max(sapply(s2, function(s) quantile(log2(m[, s] + 1), .9999)))))
+xb = seq(xl[1], xl[2], length.out = nbin + 1); h = diff(yl) / nbin
+yb = log2(unique(round(2^seq(0, yl[2] + h, by = h)))); yw = diff(yb); nby = length(yb) - 1   # tile counts are integers: cell limits snapped to log2(integer), no empty stripes
+layout(matrix(1:2, 1), respect = TRUE); par(cex = 1, las = 1, mgp = c(2.6, .7, 0), mar = c(4.2, 4.3, 3.4, .8))
+for (s in s2) {
+  ix = findInterval(gc_tiles, xb, all.inside = TRUE); iy = findInterval(log2(m[, s] + 1), yb, all.inside = TRUE)
+  z = matrix(tabulate((iy - 1) * nbin + ix, nbin * nby), nbin, nby); z = sqrt(t(t(z) / yw))   # tiles per cell / cell height, square root scale: the background tiles dominate, the tail of signal tiles stays visible
+  image(xb, yb, z, col = colorRampPalette(c("white", col2[s], colorRampPalette(c(col2[s], col2d[s]))(3)[2]))(100), xlim = xl, ylim = yl, xaxs = "i", yaxs = "i", xlab = "GC content of the tile", ylab = "log2(count per 1 kb + 1)", useRaster = FALSE)
+  x = curves[sample == s]
+  for (v in c("background", "signal")) {
+    lines(x$gc, log2(x[[v]] + 1), col = "white", lwd = 6)
+    lines(x$gc, log2(x[[v]] + 1), col = col2d[s], lwd = 3, lty = if (v == "background") 2 else 1)
+  }
+  box()
+  pl()
+  r = slopes[sample == s]
+  title(main = paste0(s, " (signal slope rank ", match(s, slopes$sample[order(slopes$signal_slope)]), "/", nrow(slopes), ")"), line = 2, cex.main = .9)
+  mtext(sprintf("slopes of the tiles: background %+.2f, signal %+.2f | log2(S/N) %.1f", r$background_slope, r$signal_slope, r$snr_gc50), side = 3, line = .6, cex = .7)
+  lab = as.expression(list("tiles (density)", bquote("tiles: background " * f[0*","*.(s)]), bquote("tiles: signal " * f[1*","*.(s)])))   # f0_j, f1_j with j = this sample
+  legend("topleft", lab, col = c(col2[s], col2d[s], col2d[s]), pch = c(15, NA, NA), lty = c(NA, 2, 1), lwd = c(NA, 3, 3),
+    bg = adjustcolor("white", .8), box.col = NA, cex = .7)
+}
+```
+
+**Figure `r fig()`. The two extreme samples, peaks.** The same two samples as figure `r fig_i - 1` superimposed: raw counts (a), counts divided by their size factor, i.e. the default DESeq2 normalization `s_ij = sf_j` (b), and counts divided by the normalization factors we propose, `s_ij = nf_ij` (c, computed as in section Computation, principle below).
+Density of the peaks (counts per 1 kb vs. GC): one colour per sample, the two colours combine like inks (darker where both samples have peaks); solid contour: region with 50% of the peaks of the sample. Lines: curve of the peaks of each sample (`glm.nb` with a natural spline of GC and an offset `log(width / 1000)`, plus `log(sf_j)` or `log(nf_ij)` once normalized, as in DESeq2).
+
+- A size factor moves the whole cloud and its curve up or down (same factor for all the peaks of a sample) but does not change its inclination: after the default normalization, the two samples are at the same level but still cross, i.e. they read the GC-rich peaks differently. Compared with the blue sample, the orange one has more counts at the GC-rich peaks and fewer at the GC-poor peaks: in a comparison, this becomes gains at GC-rich peaks and losses at GC-poor peaks. If CP and SD differ in GC dependence, this is the pattern of a GC-related gain / loss imbalance.
+- With `nf`, each peak is also corrected for the GC dependence of the sample: the two curves should coincide. The common inclination that remains is the average GC dependence of all the samples (rows of `nf` centred), which is the same for all samples and does not change the l2fc.
+
+```{r sf_only, fig.width=15, fig.height=5}
+# normalization factors (same code as section Computation)
+gm = sapply(rownames(e), function(s) {x = curves[sample == s]; 2^approx(x$gc, log2(x$signal), xout = gc_peaks, rule = 2)$y})
+dimnames(gm) = dimnames(cnt)
+sf_gc = DESeq2::estimateSizeFactorsForMatrix(cnt / gm); nf = sweep(gm, 2, sf_gc, "*"); nf = nf / exp(rowMeans(log(nf)))
+sf0 =DESeq2::estimateSizeFactorsForMatrix(cnt)   # default DESeq2 size factors (median of ratios on the raw counts)
+# s2 (the two extreme samples), col2 (light inks, overlap = mid grey), col2d (lines): chunk extremes_tiles
+modes = c(raw = "raw counts", sf = "counts / size factor (default DESeq2)", nf = "counts / nf (GC normalization)")
+xl = c(.25, .85); gxx = seq(gcrange[1], gcrange[2], by = .005); nbin = 80
+kk = which(gc_peaks >= gcrange[1] & gc_peaks <= gcrange[2])
+# normalization factor of each peak for a sample and a mode
+s_fac = function(s, mode) switch(mode, raw = rep(1, nrow(cnt)), sf = rep(sf0[s], nrow(cnt)), nf = nf[, s])
+# curve of the peaks: glm.nb, offset log(width / 1000) + log(normalization factor), predicted for 1 kb and a factor of 1
+set.seed(seed)
+idx = lapply(s2, function(s) kk[sample.int(length(kk), min(n_check, length(kk)))]); names(idx) = s2
+fits = lapply(s2, function(s) sapply(names(modes), function(mode) {
+  i = idx[[s]]
+  mp = suppressWarnings(MASS::glm.nb(y ~ splines::ns(gc, df = 2) + offset(log(w / 1000) + log(f)), data = data.frame(y = cnt[i, s], gc = gc_peaks[i], w = wpk[i], f = s_fac(s, mode)[i])))
+  predict(mp, data.frame(gc = gxx, w = 1000, f = 1), type = "response")
+}))
+names(fits) = s2
+ypk = function(s, mode) log2(cnt[, s] / s_fac(s, mode) * 1000 / wpk + 1)
+yl = c(0, ceiling(max(sapply(s2, function(s) quantile(unlist(lapply(names(modes), function(mode) ypk(s, mode))), .999)))))
+xb = seq(xl[1], xl[2], length.out = nbin + 1); yb = seq(yl[1], yl[2], length.out = nbin + 1)
+# two-ink density map: each sample absorbs light with its colour, proportionally to its log density
+ink_map = function(mode) {
+  tr = array(1, c(nbin, nbin, 3))
+  for (s in s2) {
+    ix = findInterval(gc_peaks, xb, all.inside = TRUE); iy = findInterval(ypk(s, mode), yb, all.inside = TRUE)
+    z = log1p(matrix(tabulate((iy - 1) * nbin + ix, nbin * nbin), nbin, nbin)); z = z / max(z)
+    rgb0 = col2rgb(col2[s])[, 1] / 255
+    for (k in 1:3) tr[, , k] = tr[, , k] * rgb0[k]^z
+  }
+  ras = matrix(rgb(tr[, , 1], tr[, , 2], tr[, , 3]), nbin, nbin)   # [x, y]
+  as.raster(t(ras)[nbin:1, ])                                       # raster: rows = y from top to bottom
+}
+# contours of the peaks of a sample: 2D kernel density, levels enclosing 50/80/95% of the peaks
+hdr3 = function(s, mode, n = 3e4, probs = c(.5, .8, .95)) {
+  k = which(gc_peaks >= xl[1] & gc_peaks <= xl[2]); k = k[sample.int(length(k), min(n, length(k)))]
+  d = MASS::kde2d(gc_peaks[k], ypk(s, mode)[k], n = 100, lims = c(xl, yl))
+  z = sort(d$z, decreasing = TRUE); cz = cumsum(z) / sum(z); list(d = d, levels = sapply(probs, function(p) z[which(cz >= p)[1]]))
+}
+layout(matrix(1:3, 1), respect = TRUE); par(cex = 1, las = 1, mgp = c(2.6, .7, 0), mar = c(4.2, 4.3, 2.4, .8))
+for (mode in names(modes)) {
+  plot(0, type = "n", xlim = xl, ylim = yl, xaxs = "i", yaxs = "i", xlab = "GC content of the peak", ylab = "log2(count per 1 kb + 1)", main = modes[mode], cex.main = .95)
+  rasterImage(ink_map(mode), xl[1], yl[1], xl[2], yl[2], interpolate = FALSE)
+  pl()
+  for (s in s2) {h = hdr3(s, mode); for (i in 1:3) {lw = c(2, 1.4, .9)[i]   # 50% thick, 80% medium, 95% thin
+    contour(h$d, levels = h$levels[i], drawlabels = FALSE, col = "white", lwd = lw + 2, add = TRUE); contour(h$d, levels = h$levels[i], drawlabels = FALSE, col = col2d[s], lwd = lw, add = TRUE)}}
+  for (s in s2) {yc = log2(fits[[s]][, mode] + 1); lines(gxx, yc, col = "white", lwd = 6); lines(gxx, yc, col = col2d[s], lwd = 3)}
+  box()
+  # slope of the curves drawn in this panel (peaks only: log2 per +0.1 GC between GC 0.35 and 0.65)
+  psl = sapply(s2, function(s) diff(log2(approx(gxx, fits[[s]][, mode], xout = c(.35, .65))$y)) / 3)
+  legend("topleft", sprintf("%s: peak slope %+.2f%s", s2, psl, if (mode == "sf") sprintf(", sf %.2f", sf0[s2]) else ""), fill = col2[s2], border = NA,
+    bg = adjustcolor("white", .8), box.col = NA, cex = .65)
+}
+```
+
+**What we put in `nf`.** For sample `j`, the signal curve of its tiles, `f1_j(GC)`, gives the expected count of a signal unit at a given GC. The idea: two peaks with the same quantity of H3K4me3 but different GC are not read the same way by this sample, and the GC dependence differs between samples (signal slope, section Mixture model). So:
+
+1. `gm_ij = f1_j(GC_i)`, the **GC correction factor of peak `i` in sample `j`** (`gm` for "GC model", as in gcapc):
+   - `f1_j` is the signal curve of the mixture fitted on the 1 kb tiles of sample `j` (expected count of a signal tile as a function of its GC, section Mixture model);
+   - `GC_i` is the GC content of peak `i`;
+   - `f1_j` is read at `GC_i` on its GC grid (step 0.005), by linear interpolation of its log; GC outside `gcrange`: value at the nearest end.
+
+   In words: `gm_ij` says how well sample `j` reads a region with the GC of peak `i`. For a sample with a positive signal slope, `gm` is larger for GC-rich peaks: their counts are inflated by the bias, and dividing by `gm` brings them back. `gm` is a peaks x samples matrix:
+   `gm = sapply(rownames(e), function(s) {x = curves[sample == s]; 2^approx(x$gc, log2(x$signal), xout = gc_peaks, rule = 2)$y})`.
+2. Only the **shape** of `f1_j` matters, not its level:
+   - a factor common to all the peaks of a sample (level of the curve, depth) is absorbed by the size factor;
+   - a factor common to all the samples for a peak (a peak with a high GC is read more by everybody) is absorbed by the intercept of the peak, so it does not change the l2fc.
+   What changes the l2fc is the part of the GC dependence that **differs between samples**, i.e. between groups if the groups differ in GC dependence.
+3. Size factors recomputed on the GC-corrected counts: `sf_j` = median of ratios (`DESeq2::estimateSizeFactorsForMatrix`) on `counts / gm`, so that depth and GC are not counted twice.
+4. `nf_ij = gm_ij x sf_j`, then each row divided by its geometric mean (rows centred, as recommended in `?DESeq2::normalizationFactors`, so that the base mean of each feature stays on the scale of its counts).
+
+**Figure `r fig()`. All the samples, peaks.** Curve of the peaks of each sample (negative binomial GLM, natural spline of GC with 2 df, counts per 1 kb, the fit of section Curve of the peaks) on the raw counts (a) and on the counts divided by `nf` as defined above (b: offset `log(width / 1000) + log(nf_ij)`, as in DESeq2). Colour: rank of the signal slope of the tiles (light: lowest, dark: highest); orange: median curve.
+
+```{r peaks_all_norm, fig.width=10, fig.height=5}
+# curve of the peaks of one sample: glm.nb, natural spline of GC (2 df), offset log(width / 1000), predicted on gx for 1 kb, and its slope
+# (memoised as fit_tiles; used again in section Curve of the peaks)
+kk = which(gc_peaks >= gcrange[1] & gc_peaks <= gcrange[2])
+fit_peaks = function(y, gc, w, n, seed, gx) {
+  set.seed(seed)
+  i = sample.int(length(y), min(n, length(y)))
+  mp = suppressWarnings(MASS::glm.nb(y ~ splines::ns(gc, df = 2) + offset(log(w / 1000)), data = data.frame(y = y[i], gc = gc[i], w = w[i])))
+  list(curve = predict(mp, data.frame(gc = gx, w = 1000), type = "response"), slope = slope(function(x) predict(mp, data.frame(gc = x, w = 1000), type = "response")))
+}
+if (!exists("mfit_peaks")) {mfit_peaks = memoise::memoise(fit_peaks, cache = cachem::cache_mem(max_size = 10*1024 * 1024^2))}
+# raw counts
+pk_raw = sapply(rownames(e), function(s) mfit_peaks(cnt[kk, s], gc_peaks[kk], wpk[kk], n_check, seed, gx)$curve)
+# counts / nf: for a sample, nf only depends on the GC of the peak, so the curve of counts / nf is the raw curve divided by nf at each GC
+# (nf on the GC grid, same code as nf with gx in place of gc_peaks; refitting glm.nb with offset log(nf) gives the same curve, up to the spline)
+nf_gx = sapply(rownames(e), function(s) {x = curves[sample == s]; 2^approx(x$gc, log2(x$signal), xout = gx, rule = 2)$y})
+nf_gx = sweep(nf_gx, 2, sf_gc, "*"); nf_gx = nf_gx / exp(rowMeans(log(nf_gx)))
+pk_nf = pk_raw / nf_gx
+ss = slopes$sample[order(slopes$signal_slope)]   # drawn from the lowest to the highest signal slope
+pal_rank = setNames(colorRampPalette(c("#c6dbef", "#08306b"))(length(ss)), ss)
+yl = range(log2(cbind(pk_raw, pk_nf) + 1))
+layout(matrix(1:2, 1), respect = TRUE); par(cex = 1, las = 1, mgp = c(2.6, .7, 0), mar = c(4.2, 4.3, 2.4, .8))
+for (v in c("raw", "nf")) {
+  p = log2((if (v == "raw") pk_raw else pk_nf) + 1)
+  plot(0, type = "n", xlim = gcrange, ylim = yl, xaxs = "i", xlab = "GC content of the peak", ylab = "log2(count per 1 kb + 1)",
+    main = c(raw = "peaks: raw counts", nf = "peaks: counts / nf (GC normalization)")[v], cex.main = .95)
+  pl()
+  for (s in ss) lines(gx, p[, s], col = adjustcolor(pal_rank[s], .7), lwd = 1)
+  lines(gx, apply(p, 1, median), col = "white", lwd = 5); lines(gx, apply(p, 1, median), col = "#eb6834", lwd = 3)
+  if (v == "raw") {   # colour bar
+    u = par("usr"); xb0 = u[1] + .05 * diff(u[1:2]); yb0 = u[4] - .1 * diff(u[3:4]); wb = .3 * diff(u[1:2]); hb = .035 * diff(u[3:4])
+    rect(xb0 + wb * (seq_along(ss) - 1) / length(ss), yb0, xb0 + wb * seq_along(ss) / length(ss), yb0 + hb, col = pal_rank, border = NA)
+    text(xb0 + wb / 2, yb0 + hb, "signal slope", adj = c(.5, -.4), cex = .7); text(xb0, yb0, "low", adj = c(0, 1.4), cex = .7); text(xb0 + wb, yb0, "high", adj = c(1, 1.4), cex = .7)
+    legend("bottomright", "median", col = "#eb6834", lwd = 3, bty = "n", cex = .8)
+  }
+}
+```
+
+**What it does not correct.**
+
+- The correction uses the signal curve of the **tiles**: it assumes that the peaks of a sample follow the inclination of its tiles. Section Control figures checks it: adjusted for the signal-to-noise ratio, they do (coefficient close to 1), but a residual slope linked to the signal-to-noise ratio (close to FRiP) remains, not removed by `nf`.
+- Only GC: not the width, the mappability or the position relative to the TSS.
+
+## Computation
+
+```{r nf, results="verbatim"}
+gm = sapply(rownames(e), function(s) {x = curves[sample == s]; 2^approx(x$gc, log2(x$signal), xout = gc_peaks, rule = 2)$y})
+dimnames(gm) = dimnames(cnt)
+sf = DESeq2::estimateSizeFactorsForMatrix(cnt / gm)
+nf = sweep(gm, 2, sf, "*")
+nf = nf / exp(rowMeans(log(nf)))   # rows centred (geometric mean 1)
+saveRDS(nf, paste0("nf_gcapc_", tile_prefix, "_", peak_prefix, ".rds"))
+print(summary(as.vector(log2(nf))))
+```
+
+## Check
+
+**Figure `r fig()`.** For the two extreme samples (lowest and highest signal slope), `log2(nf)` vs. GC of the peaks (a): after row centring, each sample's factors follow its signal curve relative to the other samples. Opposite inclinations: the peaks of high GC are down-weighted in the sample of high slope and up-weighted in the sample of low slope. b: the same, `log2` of the ratio `nf` of the two samples, which is what changes their comparison.
+
+```{r nf_check, fig.width=10, fig.height=5}
+s2 = slopes$sample[order(slopes$signal_slope)][c(1, nrow(slopes))]
+k = sample.int(nrow(nf), min(2e4, nrow(nf)))
+layout(matrix(1:2, 1), respect = TRUE); par(cex = 1, las = 1, mgp = c(2.6, .7, 0), mar = c(4.2, 4.3, 2.4, .8))
+yl = range(log2(nf[k, s2]))
+plot(gc_peaks[k], log2(nf[k, s2[1]]), pch = 16, cex = .3, col = adjustcolor("#2a78d6", .3), ylim = yl, xlim = c(.25, .85), xlab = "GC of the peak", ylab = "log2(nf)", main = "normalization factors")
+pl()
+points(gc_peaks[k], log2(nf[k, s2[2]]), pch = 16, cex = .3, col = adjustcolor("#eb6834", .3))
+legend("topleft", paste0(s2, c(" (lowest", " (highest"), " signal slope)"), col = c("#2a78d6", "#eb6834"), pch = 16, bty = "n", cex = .75)
+plot(gc_peaks[k], log2(nf[k, s2[2]] / nf[k, s2[1]]), pch = 16, cex = .3, col = adjustcolor("grey30", .3), xlim = c(.25, .85), xlab = "GC of the peak", ylab = "log2(nf high / nf low)",
+  main = "what changes their comparison")
+pl()
+abline(h = 0, lty = 3)
+```
+
+# Curve of the peaks
+
+Per sample, the GC dependence of the peaks themselves (no mixture: the peaks are signal), counts per 1 kb (offset `log(width / 1000)`).
+
+```{r peaks_curve, results="verbatim"}
+# kk, fit_peaks and mfit_peaks: chunk peaks_all_norm (section Principle); these fits are already in the cache
+pk_curves = list()
+for (s in rownames(e)) {
+  r = mfit_peaks(cnt[kk, s], gc_peaks[kk], wpk[kk], n_check, seed, gx)
+  pk_curves[[s]] = r$curve
+  slopes[sample == s, peak_slope := r$slope]
+}
+curves[, peaks := unlist(pk_curves[unique(curves$sample)])]
+# after correction (peaks / signal curve): slope of the peaks minus slope of the signal curve (same chord, 0.35-0.65)
+slopes[, peak_slope_corrected := peak_slope - signal_slope]
+if ("gc_slope" %in% colnames(e)) slopes[, gc_slope := e[sample, "gc_slope"]]
+saveRDS(list(curves = curves, slopes = slopes, tile_prefix = tile_prefix, peak_prefix = peak_prefix, gcrange = gcrange), paste0("gcapc_curves_", tile_prefix, "_", peak_prefix, ".rds"))
+print(summary(slopes[, .(peak_slope, peak_slope_corrected)]))
+```
+
+# Control figures
+
+## GC dependence of the samples
+
+**Figure `r fig()`. Sample by sample.** All the samples, ordered by name (panels a, b, ... read by rows); the title gives the rank of the sample for the signal slope. All the panels have the same axes: GC content (x) and `log2(count per 1 kb + 1)` (y), peak counts scaled to 1 kb (`count x 1000 / width`).
+How to read them, following the method:
+
+1. **Tiles** (grey): density of the 1 kb tiles, darker = more tiles (log scale). Most tiles are background (bottom band); the tiles with H3K4me3 form the upper tail.
+2. **Mixture** (orange): the EM splits the tiles into background (dashed) and signal (solid), each with its own GC curve.
+3. **Peaks** (blue): the contours enclose 50%, 80% and 95% of the peaks (highest density regions); thick blue line: curve of the peaks.
+4. **Expected**: the solid orange line (signal of the tiles) has the inclination of the thick blue line (peaks); its level is lower (a 1 kb signal tile is not a peak), which does not matter (absorbed by the size factors).
+
+```{r maps, fig.width=10, fig.height=5}
+sx = sort(slopes$sample)   # all the samples, ordered by name
+xl = c(.25, .85); nbin = 70
+yl = c(0, ceiling(max(sapply(sx, function(s) quantile(c(log2(m[, s] + 1), log2(cnt[, s] * 1000 / wpk + 1)), .9999)))))
+xb = seq(xl[1], xl[2], length.out = nbin + 1); h = diff(yl) / nbin
+yb = log2(unique(round(2^seq(0, yl[2] + h, by = h)))); yw = diff(yb); nby = length(yb) - 1   # tile counts are integers: cell limits snapped to log2(integer), no empty stripes
+col_t = colorRampPalette(c("white", "grey25"))(100)
+c_sig = "#eb6834"; c_pk = "#2a78d6"; c_pk_dark = "#0b3d91"
+# contours of the peaks: 2D kernel density on a sample of the peaks, levels enclosing 50/80/95% of the mass
+hdr = function(x, y, n = 5e4, probs = c(.5, .8, .95)) {
+  k = which(x >= xl[1] & x <= xl[2] & y <= yl[2]); k = k[sample.int(length(k), min(n, length(k)))]
+  d = MASS::kde2d(x[k], y[k], n = 100, lims = c(xl, yl))
+  z = sort(d$z, decreasing = TRUE); cz = cumsum(z) / sum(z)
+  list(d = d, levels = sapply(probs, function(p) z[which(cz >= p)[1]]), probs = probs)
+}
+set.seed(seed)
+layout(matrix(1:2, 1), respect = TRUE); par(cex = 1, las = 1, mgp = c(2.6, .7, 0), mar = c(4.2, 4.3, 3.4, .8))
+for (s in sx) {
+  # tiles: density per cell (count / cell height), log scale
+  ix = findInterval(gc_tiles, xb, all.inside = TRUE); iy = findInterval(log2(m[, s] + 1), yb, all.inside = TRUE)
+  z = matrix(tabulate((iy - 1) * nbin + ix, nbin * nby), nbin, nby); z = log(t(t(z) / yw) + 1)
+  image(xb, yb, z, col = col_t, xlab = "GC content", ylab = "log2(count per 1 kb + 1)", xlim = xl, ylim = yl, useRaster = FALSE)
+  pl()
+  # peaks: contours
+  hp = hdr(gc_peaks, log2(cnt[, s] * 1000 / wpk + 1))
+  contour(hp$d, levels = hp$levels, labels = paste0(100 * hp$probs, "%"), col = c_pk, lwd = 1.5, labcex = .6, add = TRUE)
+  # curves
+  x = curves[sample == s]
+  lines(x$gc, log2(x$background + 1), col = c_sig, lwd = 3, lty = 2)
+  lines(x$gc, log2(x$signal + 1), col = c_sig, lwd = 3)
+  lines(x$gc, log2(x$peaks + 1), col = c_pk_dark, lwd = 3)
+  box()
+  r = slopes[sample == s]
+  title(main = paste0(s, " (signal slope rank ", match(s, slopes$sample[order(slopes$signal_slope)]), "/", nrow(slopes), ")"), line = 2, cex.main = .9)
+  mtext(sprintf("slopes: tiles background %+.2f, signal %+.2f | peaks %+.2f | log2(S/N) %.1f", r$background_slope, r$signal_slope, r$peak_slope, r$snr_gc50), side = 3, line = .6, cex = .65)
+  if (s == sx[1]) legend("topleft", c("tiles (density)", "tiles: background", "tiles: signal", "peaks: 50/80/95% contours", "peaks: curve"),
+    col = c("grey40", c_sig, c_sig, c_pk, c_pk_dark), pch = c(15, NA, NA, NA, NA), lty = c(NA, 2, 1, 1, 1), lwd = c(NA, 3, 3, 1.5, 3), bg = "white", box.col = NA, cex = .65)
+}
+```
+
+**Figure `r fig()`. All the samples, summary.** Each line is a sample: GC dependence of the signal curve of the tiles (a) and of the curve of the peaks (b), as `log2(coverage / coverage at GC 0.5)`. Only the shape matters (the level is absorbed by the size factors), so all the curves go through 0 at GC 0.5. Same colour for a sample in both panels: its rank of signal slope (light: lowest, dark: highest); orange: median curve.
+Expected: the colour gradient of panel a is found in panel b (the samples whose tiles depend more on GC have peaks that depend more on GC).
+
+```{r curves_all, fig.width=10, fig.height=5}
+rel = function(v, g) log2(v / v[which.min(abs(g - .5))])
+ss = slopes$sample[order(slopes$signal_slope)]   # drawn from the lowest to the highest signal slope
+pal_rank = setNames(colorRampPalette(c("#c6dbef", "#08306b"))(length(ss)), ss)
+yl_rel = range(unlist(lapply(ss, function(s) {x = curves[sample == s]; k = x$gc >= gcrange[1] & x$gc <= gcrange[2]; c(rel(x$signal, x$gc)[k], rel(x$peaks, x$gc)[k])})))
+layout(matrix(1:2, 1), respect = TRUE); par(cex = 1, las = 1, mgp = c(2.6, .7, 0), mar = c(4.2, 4.3, 2.4, .8))
+for (v in c("signal", "peaks")) {
+  plot(0, type = "n", xlim = gcrange, ylim = yl_rel, xaxs = "i", xlab = "GC content", ylab = "log2(coverage / coverage at GC 0.5)", main = c(signal = "tiles: signal curve", peaks = "peaks")[v])
+  pl()
+  abline(h = 0, v = .5, lty = 3, col = "grey60")
+  for (s in ss) {x = curves[sample == s]; lines(x$gc, rel(x[[v]], x$gc), col = adjustcolor(pal_rank[s], .7), lwd = 1)}
+  med = curves[, .(r = rel(get(v), gc), gc = gc), by = sample][, .(r = median(r)), by = gc]
+  lines(med$gc, med$r, col = "#eb6834", lwd = 3)
+  if (v == "signal") {   # colour bar
+    u = par("usr"); xb0 = u[1] + .05 * diff(u[1:2]); yb0 = u[4] - .1 * diff(u[3:4]); wb = .3 * diff(u[1:2]); hb = .035 * diff(u[3:4])
+    rect(xb0 + wb * (seq_along(ss) - 1) / length(ss), yb0, xb0 + wb * seq_along(ss) / length(ss), yb0 + hb, col = pal_rank, border = NA)
+    text(xb0 + wb / 2, yb0 + hb, "signal slope", adj = c(.5, -.4), cex = .7); text(xb0, yb0, "low", adj = c(0, 1.4), cex = .7); text(xb0 + wb, yb0, "high", adj = c(1, 1.4), cex = .7)
+    legend("bottomright", "median", col = "#eb6834", lwd = 3, bty = "n", cex = .8)
+  }
+}
+```
+
+## Correlation of the slopes
+
+**Figure `r fig()`.** Each point is a sample (colour and shape: first factors of interest, see the line printed under the figure). Vertical axis: slope of the peaks (what has to be corrected). Horizontal axis: a measure of the GC bias estimated outside the peaks: background (a) and signal (b) slopes of the mixture.
+Solid line: linear regression; dotted line: slope 1. The measure transfers to the peaks if the points follow a line of slope close to 1 (the intercept, common to all samples, is absorbed by DESeq2).
+c: gap between the peak slope and the signal slope (what the correction by the signal curve leaves) vs. the signal-to-noise ratio of the mixture at GC 0.5 (`log2(signal / background)`, close to FRiP). A trend means that the residual GC dependence of the peaks after correction depends on the signal-to-noise ratio of the sample.
+The signal-to-noise ratio is itself correlated with the signal slope, so the regression of the peak slope on the signal slope alone (b) is biased: adjusted for the signal-to-noise ratio (`peak_slope ~ signal_slope + snr_gc50`, printed below the figure), the coefficient of the signal slope is the one to read. If it is close to 1, the peaks follow the signal curve, and the gap in panel c is exactly what the correction leaves, a function of the signal-to-noise ratio.
+
+```{r slopes_plot, fig.width=12, fig.height=4, results="verbatim"}
+xs = c("background_slope", "signal_slope")
+# shape (st_var, <= 4 levels) and colour (lot_var, <= 8 levels): first categorical factors of interest (factoi, exp_grp.R), unless set before the render
+nlev = function(v) length(unique(na.omit(e[slopes$sample, v])))
+fac_oi = Filter(function(v) !is.numeric(e[[v]]) && nlev(v) >= 2, intersect(if (exists("factoi")) factoi else c(), colnames(e)))
+if (!exists("st_var"))  {st_var  = head(Filter(function(v) nlev(v) <= 4, fac_oi), 1)}
+if (!exists("lot_var")) {lot_var = head(Filter(function(v) nlev(v) <= 8, setdiff(fac_oi, st_var)), 1)}
+get_fac = function(v) if (length(v) == 1 && v %in% colnames(e)) droplevels(factor(e[slopes$sample, v], exclude = NULL)) else factor(rep("all", nrow(slopes)))
+lot = get_fac(lot_var); st = get_fac(st_var)
+print(sprintf("shape: %s, colour: %s", if (length(st_var)) st_var else "none", if (length(lot_var)) lot_var else "none"))
+pal = setNames(c("#2a78d6", "#1baf7a", "#8e5cd9", "#eb6834", "#c23b75", "#7a7a7a", "#d4a017", "#5b3a1e")[seq_along(levels(lot))], levels(lot))
+layout(matrix(1:3, 1), respect = TRUE); par(cex = 1, las = 1, mgp = c(2.6, .7, 0), mar = c(4.2, 4.3, 2.2, .5))
+for (v in xs) {
+  f = lm(reformulate(v, "peak_slope"), slopes)
+  print(sprintf("peak slope ~ %s: regression slope %.2f (95%% CI %.2f-%.2f), r = %.2f", v, coef(f)[2], confint(f)[2, 1], confint(f)[2, 2], cor(slopes$peak_slope, slopes[[v]])))
+  plot(slopes[[v]], slopes$peak_slope, pch = c(16, 17, 15, 18)[as.integer(st)], col = adjustcolor(pal[lot], .8), xlab = v, ylab = "peak slope",
+    main = sprintf("slope %.2f, r = %.2f", coef(f)[2], cor(slopes$peak_slope, slopes[[v]])))
+  pl()
+  abline(f, lwd = 2); abline(coef(f)[1], 1, lty = 3)
+  if (v == xs[1]) legend("topleft", c(levels(lot), levels(st)), col = c(pal, rep("grey30", nlevels(st))), pch = c(rep(15, nlevels(lot)), c(16, 17, 15, 18)[seq_len(nlevels(st))]), bty = "n", cex = .7)
+}
+# gap peak - signal slope vs signal-to-noise ratio
+gap = slopes$peak_slope - slopes$signal_slope
+f = lm(gap ~ slopes$snr_gc50)
+print(sprintf("peak slope - signal slope ~ log2(S/N at GC 0.5): regression slope %.3f (95%% CI %.3f-%.3f), r = %.2f, Spearman rho = %.2f", coef(f)[2], confint(f)[2, 1], confint(f)[2, 2],
+  cor(gap, slopes$snr_gc50), cor(gap, slopes$snr_gc50, method = "spearman")))
+plot(slopes$snr_gc50, gap, pch = c(16, 17, 15, 18)[as.integer(st)], col = adjustcolor(pal[lot], .8), xlab = "log2(S/N) at GC 0.5", ylab = "peak slope - signal slope",
+  main = sprintf("slope %.3f, r = %.2f", coef(f)[2], cor(gap, slopes$snr_gc50)))
+pl()
+abline(f, lwd = 2); abline(h = 0, lty = 3)
+# peak slope on signal slope adjusted for the signal-to-noise ratio
+f0 = lm(peak_slope ~ signal_slope, slopes); f1 = lm(peak_slope ~ signal_slope + snr_gc50, slopes)
+print(round(summary(f1)$coefficients, 4))
+print(sprintf("peak slope ~ signal slope: coefficient %.2f, R2 %.2f, residual sd %.3f | + snr_gc50: signal slope coefficient %.2f (95%% CI %.2f-%.2f), snr_gc50 %.3f, R2 %.2f, residual sd %.3f",
+  coef(f0)[2], summary(f0)$r.squared, sd(resid(f0)), coef(f1)[2], confint(f1)[2, 1], confint(f1)[2, 2], coef(f1)[3], summary(f1)$r.squared, sd(resid(f1))))
+print(sprintf("correlation of the signal-to-noise ratio with the signal slope: r = %.2f", cor(slopes$snr_gc50, slopes$signal_slope)))
+```
+
+**Figure `r fig()`.** Graphical view of the model `peak_slope ~ signal_slope + snr_gc50`. a: peak slope adjusted for the signal-to-noise ratio (`peak_slope - b_snr x snr_gc50`) vs. signal slope; dotted line: slope 1. b: peak slope adjusted for the signal slope (`peak_slope - b_signal x signal_slope`) vs. signal-to-noise ratio. c: observed vs. predicted peak slope, by the signal slope alone (grey) and with the signal-to-noise ratio (colours); dotted line: identity.
+
+```{r slopes_snr_model, fig.width=12, fig.height=4}
+b = coef(f1)
+layout(matrix(1:3, 1), respect = TRUE); par(cex = 1, las = 1, mgp = c(2.6, .7, 0), mar = c(4.2, 4.3, 2.2, .5))
+pch_st = c(16, 17, 15, 18)[as.integer(st)]; col_lot = adjustcolor(pal[lot], .8)
+y = slopes$peak_slope - b["snr_gc50"] * slopes$snr_gc50
+plot(slopes$signal_slope, y, pch = pch_st, col = col_lot, xlab = "signal slope", ylab = "peak slope adjusted for S/N", main = sprintf("signal slope effect: %.2f", b["signal_slope"])); pl()
+abline(mean(y) - b["signal_slope"] * mean(slopes$signal_slope), b["signal_slope"], lwd = 2); abline(mean(y) - mean(slopes$signal_slope), 1, lty = 3)
+legend("topleft", c(levels(lot), levels(st)), col = c(pal, rep("grey30", nlevels(st))), pch = c(rep(15, nlevels(lot)), c(16, 17, 15, 18)[seq_len(nlevels(st))]), bty = "n", cex = .7)
+y = slopes$peak_slope - b["signal_slope"] * slopes$signal_slope
+plot(slopes$snr_gc50, y, pch = pch_st, col = col_lot, xlab = "log2(S/N) at GC 0.5", ylab = "peak slope adjusted for signal slope", main = sprintf("S/N effect: %.3f", b["snr_gc50"])); pl()
+abline(mean(y) - b["snr_gc50"] * mean(slopes$snr_gc50), b["snr_gc50"], lwd = 2)
+yl = range(slopes$peak_slope, fitted(f0), fitted(f1))
+plot(fitted(f0), slopes$peak_slope, pch = 16, col = adjustcolor("grey60", .6), xlim = yl, ylim = yl, xlab = "predicted peak slope", ylab = "peak slope",
+  main = sprintf("R2 %.2f (signal) -> %.2f (+ S/N)", summary(f0)$r.squared, summary(f1)$r.squared)); pl()
+points(fitted(f1), slopes$peak_slope, pch = pch_st, col = col_lot); abline(0, 1, lty = 3)
+legend("bottomright", c("signal slope", "signal slope + S/N"), pch = c(16, 16), col = c("grey60", "grey15"), bty = "n", cex = .7)
+```
+
+Per level of the colour factor (`lot_var`; regression slope and correlation of the peak slope on the signal slope):
+
+```{r slopes_lot, results="verbatim"}
+print(rbindlist(lapply(levels(lot), function(l) {x = slopes[lot == l]; if (nrow(x) < 3) return(NULL)
+  data.table(level = l, n = nrow(x), slope = round(coef(lm(peak_slope ~ signal_slope, x))[2], 2), r = round(cor(x$peak_slope, x$signal_slope), 2))})))
+```
+
+## Slopes of the peaks before and after correction
+
+**Figure `r fig()`.** After correction, the slope of the peaks should no longer vary between samples (its mean, common to all samples, does not matter). a: peak slope before and after correction; b: peak slope after correction vs. signal slope.
+
+```{r corrected, fig.width=8, fig.height=4, results="verbatim"}
+print(sprintf("SD of the peak slope between samples: before %.3f, after %.3f", sd(slopes$peak_slope), sd(slopes$peak_slope_corrected)))
+layout(matrix(1:2, 1), respect = TRUE); par(cex = 1, las = 1, mgp = c(2.6, .7, 0), mar = c(4.2, 4.3, 2.2, .5))
+yr = range(slopes$peak_slope, slopes$peak_slope_corrected)
+boxplot(list(before = slopes$peak_slope, after = slopes$peak_slope_corrected), col = "grey90", ylab = "peak slope", ylim = yr, main = "between samples"); pl()
+plot(slopes$signal_slope, slopes$peak_slope_corrected, pch = 16, col = adjustcolor(pal[lot], .8), ylim = yr, xlab = "signal slope", ylab = "peak slope after correction",
+  main = sprintf("r = %.2f", cor(slopes$signal_slope, slopes$peak_slope_corrected))); pl()
+abline(h = mean(slopes$peak_slope_corrected), lty = 3)
+```
+
+A residual dependence (negative correlation) means an over-correction: the peaks follow only part of the signal slope (regression slope < 1 above).
+
+## Peak slope and factors of interest
+
+**Figure `r fig()`.** Association of the peak slope, before (a, c, ...) and after correction (b, d, ..., `peak_slope_corrected`), with each factor of interest (`factoi`, `exp_grp.R`), one row per factor.
+Factor: boxplot per level, share of variance explained (R2 of `lm`) and Kruskal-Wallis p-value; numeric variable: scatter plot, Pearson r and Spearman p-value.
+After correction, an association that persists means a GC dependence of the peaks that the signal curve of the tiles does not capture for this factor.
+
+```{r slopes_factoi, fig.width=10, fig.height=5, results="verbatim"}
+fois = intersect(factoi, colnames(e))
+if (length(fois) == 0) {print("no factor of interest (factoi) in e")}
+assoc = list()
+for (v in fois) {
+  x = e[slopes$sample, v]
+  if (is.character(x)) x = as.factor(x)
+  layout(matrix(1:2, 1), respect = TRUE); par(cex = 1, las = 1, mgp = c(2.6, .7, 0), mar = c(5.5, 4.3, 3.2, .5))
+  yr = range(slopes$peak_slope, slopes$peak_slope_corrected)
+  for (y in c("peak_slope", "peak_slope_corrected")) {
+    yy = slopes[[y]]; k = !is.na(x) & !is.na(yy)
+    if (is.factor(x)) {
+      xf = droplevels(x[k])
+      r2 = summary(lm(yy[k] ~ xf))$r.squared; p = kruskal.test(yy[k], xf)$p.value
+      boxplot(yy[k] ~ xf, col = "grey90", ylim = yr, xlab = "", ylab = y, las = 2, main = sprintf("%s: R2 %.2f, KW p = %.1e", v, r2, p), cex.main = .9); pl()
+      stripchart(yy[k] ~ xf, vertical = TRUE, method = "jitter", pch = 16, cex = .5, col = adjustcolor("#2a78d6", .5), add = TRUE)
+      assoc[[length(assoc) + 1]] = data.table(factor = v, type = "factor", slope = y, n = sum(k), levels = nlevels(xf), R2 = round(r2, 3), r = NA_real_, p = signif(p, 3))
+    } else {
+      r = cor(x[k], yy[k]); p = cor.test(x[k], yy[k], method = "spearman", exact = FALSE)$p.value
+      plot(x[k], yy[k], pch = 16, cex = .7, col = adjustcolor("#2a78d6", .6), ylim = yr, xlab = v, ylab = y, main = sprintf("%s: r = %.2f, Spearman p = %.1e", v, r, p), cex.main = .9); pl()
+      abline(lm(yy[k] ~ x[k]), lwd = 2)
+      assoc[[length(assoc) + 1]] = data.table(factor = v, type = "numeric", slope = y, n = sum(k), levels = NA_integer_, R2 = round(r^2, 3), r = round(r, 3), p = signif(p, 3))
+    }
+  }
+}
+if (length(assoc)) print(rbindlist(assoc))
+```
+
+## Peak slope and GC content of the reads
+
+**Figure `r fig()`.** Peak slope before (a) and after correction (b, `peak_slope_corrected`) vs. the mean %GC of the reads (`read_gc`, section GC content of the reads). Each point is a sample, colour and shape as in the figures of section Correlation of the slopes; solid line: linear regression.
+If the GC content of the reads reflects the GC bias of the library, the peak slope should increase with it before correction and no longer after.
+
+```{r slopes_read_gc, fig.width=10, fig.height=5, results="verbatim"}
+if (!"read_gc" %in% colnames(e)) {print("no read_gc in e")} else {
+  slopes[, read_gc := e[sample, "read_gc"]]
+  layout(matrix(1:2, 1), respect = TRUE); par(cex = 1, las = 1, mgp = c(2.6, .7, 0), mar = c(4.2, 4.3, 2.4, .5))
+  yr = range(slopes$peak_slope, slopes$peak_slope_corrected)
+  res = list()
+  for (y in c("peak_slope", "peak_slope_corrected")) {
+    k = !is.na(slopes$read_gc) & !is.na(slopes[[y]])
+    r = cor(slopes$read_gc[k], slopes[[y]][k]); p = cor.test(slopes$read_gc[k], slopes[[y]][k], method = "spearman", exact = FALSE)$p.value
+    f = lm(slopes[[y]][k] ~ slopes$read_gc[k])
+    plot(slopes$read_gc, slopes[[y]], pch = c(16, 17, 15, 18)[as.integer(st)], col = adjustcolor(pal[lot], .8), ylim = yr, xlab = "mean GC of the reads (%)", ylab = y,
+      main = sprintf("r = %.2f, Spearman p = %.1e", r, p), cex.main = .95); pl()
+    abline(f, lwd = 2)
+    if (y == "peak_slope") legend("topleft", c(levels(lot), levels(st)), col = c(pal, rep("grey30", nlevels(st))), pch = c(rep(15, nlevels(lot)), c(16, 17, 15, 18)[seq_len(nlevels(st))]), bty = "n", cex = .7)
+    res[[y]] = data.table(slope = y, n = sum(k), regression_slope = signif(coef(f)[2], 3), r = round(r, 3), spearman_p = signif(p, 3))
+  }
+  print(rbindlist(res))
+}
+```
+
+# Session information
+
+```{r, results="verbatim"}
+sessionInfo()
+```

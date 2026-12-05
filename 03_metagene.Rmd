@@ -45,7 +45,7 @@ source("samples.R")
 e = data.frame(
   gsm = samples,
   bam = paste0("/home/chuffarf/projects/datashare/", gse, "/", samples, "_end-to-end_trimno_bowtie2_", species, "_", annotation, "_", version, "_srt.bam"),
-  bw = paste0("/home/chuffarf/projects/datashare/", gse, "/", samples, "_end-to-end_trimno_bowtie2_", species, "_", annotation, "_", version, "_srt_", sr_or_pe, "_30_4_RPKM.bw")
+  bw = paste0("/home/chuffarf/projects/datashare/", gse, "/", samples, "_end-to-end_trimno_bowtie2_", species, "_", annotation, "_", version, "_srtcr_", sr_or_pe, "_30_4_RPKM.bw")
 )
 rownames(e) = e$gsm
 head(e)
@@ -117,6 +117,8 @@ if (species=="Mus_musculus" & version=="mm10") {
   blacklist_filename=NULL
 } else if (species=="Saccharomyces_cerevisiae" & version=="sacCer3"){
   blacklist_filename=NULL
+} else if (species=="Homo_sapiens" & version=="CHM13v2.0"){
+  blacklist_filename=NULL
 } else {
   stop("genome not Homo_sapiens hg38 nor Mus_musculus mm10 nor Candida_albicans SC5314.A22 nor Saccharomyces_cerevisiae sacCer3")
 }
@@ -134,9 +136,19 @@ brsl = arsl = 5000
 bin_size = 100
 
 cmd = "computeMatrix"
-args = paste0("reference-point -S ", paste0(score_filenames, collapse=" "),  
-              " -R ", paste0(regions_filenames, collapse=" "), 
-              " --outFileName ", matrix_filename, " --referencePoint TSS --binSize ", bin_size, "  --beforeRegionStartLength ", brsl, " --afterRegionStartLength ", arsl, " --numberOfProcessors 32 --sortRegions descend --blackListFileName blacklist_file.bed")
+args = paste0("reference-point ", 
+    "-S ", paste0(score_filenames, collapse=" "), " ",  
+    "-R ", paste0(regions_filenames, collapse=" "), " ", 
+    "--outFileName ", matrix_filename, " ", 
+    "--referencePoint TSS ", 
+    "--binSize ", bin_size, " ", 
+    "--beforeRegionStartLength ", brsl, " ", 
+    "--afterRegionStartLength ", arsl, " ", 
+    "--numberOfProcessors 32 ", 
+    "--sortRegions descend ", 
+    # "--blackListFileName blacklist_file.bed", 
+    NULL
+  )
 print(paste(cmd, args))
 system2(cmd, args)
 
@@ -149,7 +161,16 @@ system2(cmd, args)
 ```{r heatmap, eval=TRUE}
 hm_out_filename = paste0("tmp/hm_metagene_", prefix, ".png")
 cmd = "plotHeatmap"
-args = paste0("--matrixFile ", matrix_filename, " --outFileName ", hm_out_filename, " --colorMap YlOrRd --sortRegions descend  --samplesLabel ", paste0(samples, collapse=" "), " --kmeans 4  --outFileSortedRegions feat_kmeans4_", prefix, ".bed.csv")
+args = paste0(
+    "--matrixFile ", matrix_filename, " ", 
+    "--outFileName ", hm_out_filename, " ", 
+    "--colorMap YlOrRd ", 
+    "--sortRegions descend ", 
+    "--samplesLabel ", paste0(names(score_filenames), collapse=" "), " ", 
+    # "--kmeans 4 ", 
+    # "--outFileSortedRegions feat_kmeans4_", prefix, ".bed.csv ", 
+    NULL
+  )
 print(paste(cmd, args))
 system2(cmd, args)
 ```
@@ -167,7 +188,14 @@ knitr::include_graphics(hm_out_filename)
 ```{r profile}
 pf_out_filename = paste0("tmp/pf_metagene_", prefix, ".png")
 cmd = "plotProfile"
-args = paste0("--matrixFile tmp/matrix_", prefix, ".txt.gz --outFileName ", pf_out_filename, "  --perGroup --samplesLabel ", paste0(samples, collapse=" "), " --kmeans 4 ")
+args = paste0(
+    "--matrixFile tmp/matrix_", prefix, ".txt.gz ", 
+    "--outFileName ", pf_out_filename, " ", 
+    "--samplesLabel ", paste0(names(score_filenames), collapse=" "), " ", 
+    "--perGroup ", 
+    # " --kmeans 4", 
+    NULL
+  )
 print(paste(cmd, args))
 system2(cmd, args)
 ```

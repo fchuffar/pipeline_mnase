@@ -1,0 +1,20 @@
+```{r}
+tile_size = as.numeric(sub("^[A-Za-z]+", "", sub("q[0-9]+$", "", prefix)))
+if (is.na(tile_size)) tile_size = 5000
+```
+
+## Tiles (`R tile_size`bp)
+
+
+```{r genome, child="99_genome.Rmd"}
+```
+
+This section defines the genomic features used for the downstream analysis.
+
+```{r results="verbatim"}
+feat = tile_genome(tile_size, genome)
+head(feat)
+dim(feat)
+```
+
+

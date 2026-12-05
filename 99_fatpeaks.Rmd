@@ -1,0 +1,49 @@
+```{r}
+log10macspv = as.numeric(sub("^[A-Za-z]+", "", sub("q[0-9]+$", "", prefix)))
+if (is.na(log10macspv)) log10macspv = 10
+```
+
+
+
+# feat with `macs3` (`thres=1e-`r log10macspv ``)
+
+This section defines the genomic coordinates used throughout the analysis.
+
+
+```{r peaks, results="verbatim"}
+# #     Column name     Description     Example
+# 1     chrom   Chromosome      chr1
+# 2     chromStart      Peak start (0-based, inclusive) 825896
+# 3     chromEnd        Peak end (exclusive)    826789
+# 4     name    Peak name       mrgbroad1.00e-10_peak_7
+# 5     score   int(-10*log10 qvalue), capped at 1000 (UCSC display)    172
+# 6     strand  Strand, always "."      .
+# 7     signalValue     Mean fold enrichment over the peak (FE) 3.97
+# 8     pValue  -log10(p-value) 19.36
+# 9     qValue  -log10(q-value, FDR)    17.24
+feat = read.table(paste0("macs3_output_merged/mrgbroad1.00e-", log10macspv, "_peaks.broadPeak"))
+rownames(feat) = feat[,4]
+colnames(feat) = c("chrom", "chromStart", "chromEnd", "name", "score", "strand", "signalValue", "pValue", "qValue")
+feat = feat[nchar(feat$chrom)<=5,]
+head(feat)
+dim(feat)
+
+# debup feat according to locus (chr:end-start)
+feat$key = paste0(feat[[1]], ":", feat[[2]], "-", feat[[3]])
+length(unique(feat$key))
+feat = feat[!duplicated(feat$key),]
+length(unique(feat$key))
+
+# peaks len
+feat$len = feat$chromEnd - feat$chromStart
+```
+
+```{r peaks_hm, fig.height=6}
+# Stat feat
+custom_hm(feat$qValue , feat$pValue     , xlab="qValue", ylab="pValue     ", LOGCOUNT=TRUE, main=prefix)#, xlim=c(0, quantile(feat$qValue, .99), ylim=c(0, quantile(feat$pValue     , .99))))
+custom_hm(feat$qValue , feat$signalValue, xlab="qValue", ylab="signalValue", LOGCOUNT=TRUE, main=prefix)#, xlim=c(0, quantile(feat$qValue, .99), ylim=c(0, quantile(feat$signalValue, .99))))
+custom_hm(feat$len    , feat$signalValue, xlab="len   ", ylab="signalValue", LOGCOUNT=TRUE, main=prefix)#, xlim=c(0, quantile(feat$len   , .99), ylim=c(0, quantile(feat$signalValue, .99))))
+custom_hm(feat$len    , feat$qValue     , xlab="len   ", ylab="qValue     ", LOGCOUNT=TRUE, main=prefix)#, xlim=c(0, quantile(feat$len   , .99), ylim=c(0, quantile(feat$qValue     , .99))))
+```
+
+

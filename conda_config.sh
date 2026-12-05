@@ -1,7 +1,12 @@
-  source ~/conda_config.sh
+source ~/conda_config.sh
 # conda create -n mnase_env
 conda activate mnase_env
-mamba install -c anaconda -c bioconda -c conda-forge -c r fastqc libxcrypt libxcrypt1 multiqc fastq-screen fastx_toolkit bowtie2 deeptools r-base libopenblas bioconductor-geoquery bioconductor-affy bioconductor-biobase r-seqinr r-rcpparmadillo r-devtools r-fastmap r-matrix r-kernsmooth r-catools r-gtools r-nortest r-survival r-beanplot r-gplots r-dbi snakemake=7.32.4 macs3 subread bioconductor-deseq2 bioconductor-annotatr bioconductor-vplotr 
+mamba install -c bioconda -c conda-forge -c r snakemake=7.* samtools bedtools fastqc libxcrypt libxcrypt1 multiqc fastq-screen fastx_toolkit bowtie2 deeptools r-base libopenblas bioconductor-geoquery bioconductor-affy bioconductor-biobase r-seqinr r-rcpparmadillo r-devtools r-fastmap r-matrix r-kernsmooth r-catools r-gtools r-nortest r-survival r-beanplot r-gplots r-dbi snakemake=7.* macs3 subread bioconductor-deseq2 bioconductor-annotatr bioconductor-vplotr r-openxlsx r-writexls toolshed interlap bioconductor-txdb.hsapiens.ucsc.hg38.knowngene bioconductor-org.hs.eg.db bioconductor-jaspar2022 bioconductor-biostrings bioconductor-tfbstools r-remotes gsl r-mclust bioconductor-go.db r-rcppeigen r-foreach r-rspectra
+# -c anaconda 
+# devtools::install_github("mtmorgan/DirichletMultinomial")
+# R CMD INSTALL ~/projects/epimedtools/
+# R CMD INSTALL ~/projects/lfmm/
+
 # devtools::install_github("fchuffar/epimedtools")
 # devtools::install_github("fchuffar/deeptoolsr")
 # mamba install -c anaconda -c bioconda -c conda-forge -c r r-fork
@@ -20,6 +25,7 @@ mamba install  -c anaconda -c bioconda -c conda-forge -c r python=3.9 numpy=1.23
 
 # # conda deactivate
 # # rm -Rf /summer/epistorage/miniconda3/*
+# # ~/Miniconda3-latest-Linux-x86_64.sh -u -p /summer/epistorage/minconda3/*
 # # ~/Miniconda3-latest-Linux-x86_64.sh -u -p /summer/epistorage/miniconda3 -b
 # # conda update -n base -c defaults conda
 #
@@ -63,6 +69,4 @@ conda activate mnase_env
 #
 #
 # # # https://github.com/fchuffar/epimedtools
-# # Sys.setenv(TAR = "/bin/tar") ; devtools::install_github("fchuffar/epimedtools")
-#
-  
+# # Sys.sete
