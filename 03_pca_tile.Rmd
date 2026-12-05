@@ -54,43 +54,8 @@ dim(e)
 
 
 
-# Genome
-
-This section defines the genomic coordinates used throughout the analysis.
-
-```{r genome}
-# to create .chrom.sizes file for Mus_musculus/UCSC/mm10 do 
-# cat ~/projects/datashare/genomes/Mus_musculus/UCSC/mm10/Sequence/WholeGenomeFasta/genome.dict | grep SN | cut -f2,3 | cut -d: -f2,3 | sed -e "s/LN://" > ~/projects/datashare/genomes/Mus_musculus/UCSC/mm10/mm10.chrom.sizes
-chr_sizes = read.table(paste0("~/projects/datashare/genomes/", species, "/", annotation, "/", version, "/", version, ".chrom.sizes"), stringsAsFactors=FALSE)
-head(chr_sizes)
-dim(chr_sizes)
-# Filtering...
-# chr_sizes = chr_sizes[chr_sizes[,1] != "chrM",]
-# chr_sizes = chr_sizes[c(11:19, 1:10, 20:21),]
-chr_sizes = chr_sizes[1:24,]
-genome = data.frame(chr=chr_sizes[,1], beg=1, end=chr_sizes[,2], name1=chr_sizes[,1], name2=chr_sizes[,1], stringsAsFactorsnd="+", stringsAsFactors=FALSE)
-
-rownames(genome) = NULL
-print(genome)
-dim(genome)
-```
-
-```{r, results="verbatim", echo=TRUE}
-genome
-```
-
-# Features
-
-This section defines the genomic features used for the downstream analysis.
-
-```{r results="verbatim"}
-feat = tile_genome(5000, genome)
-head(feat)
-dim(feat)
-```
-
-
-## Counts
+ 
+# Counts
 
 
 ```{r count_tiles, eval=COUNTTILES}
@@ -187,11 +152,17 @@ p = v / sum(v) * 100
 # cl = mc$classification
 # col = cl
 
-# col = as.numeric(e[rownames(pca$x),]$gender)
-col = 1
 layout(matrix(1:6,2), respect=TRUE)
 # layout(matrix(1:2,1), respect=TRUE)
 barplot(p, ylab="% of variance explained", xlab="components")
+
+if (file.exists("exp_grp.R")) {
+  source("exp_grp.R")
+  col = as.numeric(e[rownames(pca$x),factoi[1]])
+  legend("topright", col=1:length(levels(e[,factoi[1]])), levels(e[,factoi[1]]),pch=16)
+} else {
+  col = 1
+}
 
 for (i in 1:5) {
   j = i+1
@@ -203,6 +174,20 @@ for (i in 1:5) {
     pch=16
   )
 }
+
+layout(1, respect=TRUE)
+
+i=1
+j = i+1
+plot(
+  pca$x[,i], pca$x[,j],
+  xlab=paste0("PC", i, "(", signif(p[i], 3), "%)"),
+  ylab=paste0("PC", j, "(", signif(p[j], 3), "%)"),
+  col=adjustcolor(col, alpha.f=0.5),
+  pch=16
+)
+
+text(pca$x[,i], pca$x[,j], rownames(pca$x))
 
 ```
 
