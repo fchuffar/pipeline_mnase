@@ -6,9 +6,18 @@ open 00_custom_preprocessing.sh
 # GSE310360: "Protamine lacunae preserve the functional chromatin landscape in sperm" (public on Nov 09 2026)
 # ChIP-seq after MNase digestion (H3K4me3, H3K27me3, H3K27ac + inputs), normal human sperm, one donor per sample
 # 15 GSM, one SRR each (SRP646578, PRJNA1365815), Illumina NovaSeq 6000, paired-end 2 x 151 bp, 25-53 M pairs per run
-# design: GSE310360_design.tsv (gsm, run, title, antibody, mark, rep, input, sample_id, lane, layout, spots, ...), built by
-#   bash GSE310360_design.sh (GEO SOFT file + SRA run table + SRA original file names, kept in ~/projects/datashare/GSE310360/metadata),
-#   samples.R, exp_grp.R
+# design: GSE310360_design.tsv, built by bash GSE310360_design.sh [output.tsv], then samples.R, exp_grp.R
+#   metadata downloaded from NCBI into ${meta} (default ~/projects/datashare/GSE310360/metadata), kept as is, only if absent
+#   (to redownload: remove them first):
+#     - GSE310360_family.soft.gz: GEO SOFT file of the series (FTP): title and chip antibody of each GSM, BioProject (PRJNA1365815)
+#     - runinfo.csv: SRA run table of the BioProject (E-utilities efetch rettype=runinfo): run, layout, spots (read pairs), avgLength, SampleName (= GSM)
+#     - exp.xml: SRA experiment packages of the BioProject (efetch): names of the original fastq submitted by the authors
+#   GSE310360_design.tsv (default output, read by exp_grp.R): one row per GSM, tab-separated:
+#     gsm, run, title, antibody, mark, rep, input (GSM of the input of the same group and rep), sample_id, lane, layout, spots, avg_length, original_files
+#     sample_id and lane come from the original R1 fastq name <sample_id><mark>_<i7>_<i5>_S<n>_L<lane>_R1_001.fastq.gz
+#     (e.g. 224K27ac_282_295_S58_L002_R1_001.fastq.gz: sample_id 224, lane L002); sample_id is shared by a ChIP and its input
+#     (one chromatin preparation, our reading of the file names, not stated by GEO); several runs of a GSM: ;-separated, spots summed
+#   exp_grp.R adds them to e: run, title, mark, rep, input, sample_id, lane
 
 # 0. copy the correct config.XXX file
 cp config.GSE310360.hg38 config   # gse="GSE310360", project="templeton", hg38, sr_or_pe="PE", srp="SRP646578"
@@ -68,34 +77,49 @@ ls -lha ~/projects/datashare/${gse}/raw/*.fastq.gz
 snakemake -k -s 01_trim_fastq_files.py --cores 16 -pn
 # on DRAC
 snakemake -k -s 01_trim_fastq_files.py --jobs 100  --cluster "sbatch --account=def-trasler --time=6:0:0 --mem-per-cpu=3G --nodes=1 --ntasks=1 --cpus-per-task={threads} "  --latency-wait 60 -pn
-## TRIMMING: trimno (decision of 2026-11-27, as chip_histurn), i.e. 01_trim_fastq_files.py = fastqc only, default targets.
-## Known caveat: reads are 2 x 151 bp on MNase fragments; fragments shorter than ~150 bp (mono- and sub-nucleosomes) carry adapter at the
-## 3' end of their reads and bowtie2 --end-to-end may fail to align these pairs (GEO: the authors removed adapters with cutadapt).
-## To check after alignment: overall alignment rate (bowtie2 logs) and fragment length distribution (02_fraglen.Rmd).
-## Alternative if needed: trim30 (fastx_trimmer -l 30, rule trim_fastxtoolkit commented out in 01_trim_fastq_files.py, ${gsm}_trim30.info).
+## TRIMMING: trim60 (decision of 2026-12-07, replaces trimno of 2026-11-27).
+##   01_trim_fastq_files.py: fastqc of the raw fastq + rule trim_fastxtoolkit (fastx_trimmer -l 60: first 60 bases of each read,
+##   shorter reads kept as they are, no read removed, R1/R2 stay paired) -> raw/<srr>_1_fastxtrimf60.fastq.gz, _2_..., and their fastqc.
+## Why: reads are 2 x 151 bp on MNase fragments; with trimno, the reads of fragments < 151 bp carry adapter at their 3' end and
+##   bowtie2 --end-to-end fails to align them below ~125 bp (02_fraglen: min 125-131 bp, mode 154 bp in all samples;
+##   FastQC adapter content 7-27%, up to 27% in the inputs), i.e. mono- and sub-nucleosomes lost, unevenly between samples.
+##   With trim60, only fragments < ~55 bp still carry adapter; the fragment length stays the true one (positions of the two mates).
+##   60 bp: fixed length, no adapter sequence needed (library kits differ), same read length for studies of reads >= 60 bp (chip_* 2 x 101 bp);
+##   cost: slightly lower mappability than 151 bp (repeats). Alternative: cutadapt (authors, GEO), not set up here.
+## To check after alignment: overall alignment rate (bowtie2 logs) and fragment length distribution (02_fraglen.Rmd), vs trimno.
 
 # 4. Design. Link here samples and fastqz using .info file...
 ## samples.R (GSM, in the order of GSE310360_design.tsv) is written from the GEO series; one .info per GSM from the design table:
 ## the runs of a GSM (column run, ;-separated if several) are joined by commas, as bowtie2 takes them (-1 a_1,b_1 -2 a_2,b_2)
+## two .info per GSM: ${gsm}_trim60.info (trimmed fastq of step 3, used from now on) and ${gsm}_trimno.info (raw fastq, kept for the
+## existing trimno bams and the comparison trimno vs trim60)
 cat samples.R
 cd ~/projects/datashare/${gse}/
 rawdir=/home/chuffarf/projects/datashare/${gse}/raw
 tail -n +2 ~/projects/${project}/results/${gse}/GSE310360_design.tsv | cut -f1,2 | while read gsm runs
 do
-  r1=`echo ${runs} | tr ';' '\n' | sed "s|^|${rawdir}/|; s|$|_1.fastq.gz|" | paste -sd,`
-  r2=`echo ${runs} | tr ';' '\n' | sed "s|^|${rawdir}/|; s|$|_2.fastq.gz|" | paste -sd,`
-  echo " -1 ${r1} -2 ${r2} " > ${gsm}_trimno.info
-  # if trim30: same with _1_fastxtrimf30.fastq.gz / _2_fastxtrimf30.fastq.gz, into ${gsm}_trim30.info
+  for trim in no 60
+  do
+    if [ ${trim} = "no" ]; then sfx=""; else sfx="_fastxtrimf${trim}"; fi
+    r1=`echo ${runs} | tr ';' '\n' | sed "s|^|${rawdir}/|; s|$|_1${sfx}.fastq.gz|" | paste -sd,`
+    r2=`echo ${runs} | tr ';' '\n' | sed "s|^|${rawdir}/|; s|$|_2${sfx}.fastq.gz|" | paste -sd,`
+    echo " -1 ${r1} -2 ${r2} " > ${gsm}_trim${trim}.info
+  done
 done
 ls *_trimno.info | wc -l   # 15 expected
-cat *_trimno.info
+ls *_trim60.info | wc -l   # 15 expected
+cat *_trim60.info
+## check that the fastq of the .info exist (step 3 done)
+cat *_trim60.info | tr ' ,' '\n\n' | grep fastq.gz | while read f; do [ -f ${f} ] || echo "missing: ${f}"; done
 cd ~/projects/${project}/results/${gse}/
 ## generic version (samples deduced from raw/<sample>_R1.fastq.gz, see chip_histurn/00_custom_preprocessing.sh)
 # samples=`ls ${rawdir}/*_R1.fastq.gz | xargs -n1 basename | sed 's/_R1\.fastq\.gz$//' | sort -u`
 
 ## 5. Align and wiggle
 cd ~/projects/${project}/results/${gse}/
-## set targets in 02_align_fastq_files.py (trim "no" or "30", see step 3), then launch pipeline on a node:
+## set targets in 02_align_fastq_files.py: trim "60" (see step 3; "no" for the former trimno bams), then launch pipeline on a node.
+## NB: the trim is in the file names (<gsm>_end-to-end_trim60_bowtie2_...): "trimno" is hard-coded downstream
+##   (bam_prefix of 03_peak_calling.py, e$bam / e$bw of samples.Rmd, ...), to switch to trim60 before steps 6-8.
 snakemake -k -s 02_align_fastq_files.py --cores 16 -pn
 # on DRAC
 snakemake -k -s 02_align_fastq_files.py --jobs 200  --cluster "sbatch --account=def-trasler --time=6:0:0 --mem-per-cpu=3G --nodes=1 --ntasks=1 --cpus-per-task={threads} "  --latency-wait 60 -pn

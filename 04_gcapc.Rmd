@@ -131,16 +131,22 @@ The reads include the ChIP signal: their GC content mixes the GC bias of the lib
 gc_file = "multiqc_notrim_data/fastqc_per_sequence_gc_content_plot_Percentages.txt"
 if (file.exists(gc_file)) {
   gcd = read.table(gc_file, sep = "\t", header = TRUE, check.names = FALSE, quote = "", comment.char = "", colClasses = "character")
-  gcd = gcd[grepl("_R[12]$", gcd$Sample), ]
-  gc_pct = as.numeric(colnames(gcd)[-1])
-  gc_dist = t(apply(gcd[, -1], 1, function(x) as.numeric(sub("^\\(.*, *(.*)\\)$", "\\1", x))))   # cells "(gc, %)": keep the %
-  gc_dist[is.na(gc_dist)] = 0; gc_dist = gc_dist / rowSums(gc_dist) * 100
-  rownames(gc_dist) = gcd$Sample; colnames(gc_dist) = gc_pct
+  gc_names = head(gcd$Sample)
+  gcd = gcd[grepl("_R[12]$", gcd$Sample), , drop = FALSE]
   gc_gsm = sub("(_trim[^_]*)?_R[12]$", "", gcd$Sample)                                             # <sample>_R1 or <sample>_trimno_R1
-  rgc = tapply(as.vector(gc_dist %*% gc_pct / 100), gc_gsm, mean)
-  e$read_gc = as.vector(rgc[e$gsm])
-  print(paste0("samples with a GC distribution: ", sum(!is.na(e$read_gc)), " / ", nrow(e)))
-  print(summary(e$read_gc))
+  # no fastq named <sample>_R1 / _R2 of the samples (e.g. SRA fastq <run>_1 / _2): no read_gc, the chunks that use it are skipped
+  if (nrow(gcd) > 0 && any(gc_gsm %in% e$gsm)) {
+    gc_pct = as.numeric(colnames(gcd)[-1])
+    gc_dist = t(apply(gcd[, -1], 1, function(x) as.numeric(sub("^\\(.*, *(.*)\\)$", "\\1", x))))   # cells "(gc, %)": keep the %
+    gc_dist[is.na(gc_dist)] = 0; gc_dist = gc_dist / rowSums(gc_dist) * 100
+    rownames(gc_dist) = gcd$Sample; colnames(gc_dist) = gc_pct
+    rgc = tapply(as.vector(gc_dist %*% gc_pct / 100), gc_gsm, mean)
+    e$read_gc = as.vector(rgc[e$gsm])
+    print(paste0("samples with a GC distribution: ", sum(!is.na(e$read_gc)), " / ", nrow(e)))
+    print(summary(e$read_gc))
+  } else {
+    print(paste0("no fastq <sample>_R1 / _R2 of the samples in ", gc_file, " (first names: ", paste(gc_names, collapse = ", "), "): no read_gc"))
+  }
 } else {
   print(paste0("no file ", gc_file))
 }

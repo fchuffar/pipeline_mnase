@@ -43,19 +43,25 @@ if (file.exists(file.path(mqc_dir, "multiqc_bowtie2.txt"))) {
 if (file.exists(file.path(mqc_dir, "multiqc_general_stats.txt"))) {
   # FastQC: one row per fastq, <sample>_R1 (and <sample>_R2 if PE)
   gs = read.table(file.path(mqc_dir, "multiqc_general_stats.txt"), sep = "\t", header = TRUE, check.names = FALSE, quote = "", comment.char = "")
-  gs = gs[grepl("_R[12]$", gs$Sample), ]
+  gs_names = head(gs$Sample)
+  gs = gs[grepl("_R[12]$", gs$Sample), , drop = FALSE]
   gs$gsm = sub("(_trim[^_]*)?_R[12]$", "", gs$Sample)   # <sample>_R1 or <sample>_trimno_R1 (raw fastq named <sample>_trimno_R1.fastq.gz)
-  r1 = gs[grepl("_R1$", gs$Sample), ]; r1 = r1[match(e$gsm, r1$gsm), ]
-  fq_mean = function(col) {x = tapply(gs[[col]], gs$gsm, mean, na.rm = TRUE); as.vector(x[e$gsm])}
-  e$mqc_fq_total   = round(r1[["fastqc-total_sequences"]] * 1e6)   # general stats: millions of sequences
-  if (file.exists(file.path(mqc_dir, "multiqc_fastqc.txt"))) {      # exact number of sequences
-    fq = read.table(file.path(mqc_dir, "multiqc_fastqc.txt"), sep = "\t", header = TRUE, check.names = FALSE, quote = "", comment.char = "")
-    fq = fq[grepl("_R1$", fq$Sample), ]
-    e$mqc_fq_total = fq[["Total Sequences"]][match(e$gsm, sub("(_trim[^_]*)?_R1$", "", fq$Sample))]
+  # no fastq named <sample>_R1 / _R2 of the samples (e.g. SRA fastq <run>_1 / _2): no FastQC metrics
+  if (nrow(gs) > 0 && any(gs$gsm %in% e$gsm)) {
+    r1 = gs[grepl("_R1$", gs$Sample), ]; r1 = r1[match(e$gsm, r1$gsm), ]
+    fq_mean = function(col) {x = tapply(gs[[col]], gs$gsm, mean, na.rm = TRUE); as.vector(x[e$gsm])}
+    e$mqc_fq_total   = round(r1[["fastqc-total_sequences"]] * 1e6)   # general stats: millions of sequences
+    if (file.exists(file.path(mqc_dir, "multiqc_fastqc.txt"))) {      # exact number of sequences
+      fq = read.table(file.path(mqc_dir, "multiqc_fastqc.txt"), sep = "\t", header = TRUE, check.names = FALSE, quote = "", comment.char = "")
+      fq = fq[grepl("_R1$", fq$Sample), ]
+      e$mqc_fq_total = fq[["Total Sequences"]][match(e$gsm, sub("(_trim[^_]*)?_R1$", "", fq$Sample))]
+    }
+    e$mqc_fq_pct_dup = fq_mean("fastqc-percent_duplicates")
+    e$mqc_fq_pct_gc  = fq_mean("fastqc-percent_gc")
+    e$mqc_fq_len     = fq_mean("fastqc-avg_sequence_length")
+  } else {
+    print(paste0("no fastq <sample>_R1 / _R2 of the samples in multiqc_general_stats.txt (first names: ", paste(gs_names, collapse = ", "), "): no FastQC metrics"))
   }
-  e$mqc_fq_pct_dup = fq_mean("fastqc-percent_duplicates")
-  e$mqc_fq_pct_gc  = fq_mean("fastqc-percent_gc")
-  e$mqc_fq_len     = fq_mean("fastqc-avg_sequence_length")
 }
 if (any(grepl("^mqc_", colnames(e)))) {
   print(summary(e[, grepl("^mqc_", colnames(e))]))

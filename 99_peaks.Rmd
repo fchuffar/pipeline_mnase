@@ -22,7 +22,7 @@ This section defines the genomic coordinates used throughout the analysis.
 # 8	pValue	–log10(p-value) de la significativité du pic	7.30
 # 9	qValue	–log10(q-value, FDR ajustée)	5.21
 # 10	peak	Position du sommet du pic par rapport à chromStart (en bp). -1 si inconnu.	250
-peaks = read.table(paste0("macs3_output_merged/mrg1.00e-", log10macspv, "_peaks.narrowPeak"))
+peaks = read.table(paste0("macs3_output/mrg1.00e-", log10macspv, "_peaks.narrowPeak"))
 rownames(peaks) = peaks[,4]
 colnames(peaks) = c("chrom", "chromStart", "chromEnd", "name", "score", "strand", "signalValue", "pValue", "qValue", "peak")
 peaks = peaks[nchar(peaks$chrom)<=5,]
