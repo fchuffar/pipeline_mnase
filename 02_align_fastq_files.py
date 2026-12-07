@@ -6,11 +6,17 @@ def c(*args): return list(args)
 
 exec(open("samples.R").read())
 
-foo=version 
-bam_srt = ["/home/chuffarf/projects/datashare/"+gse+"/"+sample+"_end-to-end_trim"+trim+"_bowtie2_"+species+"_"+annotation+"_"+foo+"_srt.bam"             for sample in samples for trim in ["no"]]
+foo=version
+# trim of the fastq to align (one .info per sample and trim, written at step 4 of 00_preprocessing.sh: <sample>_trim<trim>.info):
+#   "60": reads cut to 60 bases (01_trim_fastq_files.py, decision of 2026-12-07); "no": raw fastq (former trimno bams)
+trims = ["60"]
+bam_srt = ["/home/chuffarf/projects/datashare/"+gse+"/"+sample+"_end-to-end_trim"+trim+"_bowtie2_"+species+"_"+annotation+"_"+foo+"_srt.bam"             for sample in samples for trim in trims]
 # bam_mmq = ["/home/chuffarf/projects/datashare/"+gse+"/"+sample+"_end-to-end_trim"+trim+"_bowtie2_"+species+"_"+annotation+"_"+foo+"_srt_mmq"+mmq+".bam"    for sample in samples for trim in ["30"] for mmq in ["0", "30"]]
 # bw =      ["/home/chuffarf/projects/datashare/"+gse+"/"+sample+"_end-to-end_trim"+trim+"_bowtie2_"+species+"_"+annotation+"_"+foo+"_srt_"+sr_or_pe+"_30_4_RPKM.bw"     for sample in samples for trim in ["no"]]
-bwcr =      ["/home/chuffarf/projects/datashare/"+gse+"/"+sample+"_end-to-end_trim"+trim+"_bowtie2_"+species+"_"+annotation+"_"+foo+"_srtcr_"+sr_or_pe+"_30_4_RPKM.bw"     for sample in samples for trim in ["no"]]
+bwcr =      ["/home/chuffarf/projects/datashare/"+gse+"/"+sample+"_end-to-end_trim"+trim+"_bowtie2_"+species+"_"+annotation+"_"+foo+"_srtcr_"+sr_or_pe+"_30_4_RPKM.bw"     for sample in samples for trim in trims]
+# multiqc of the bowtie2 logs of these trims only (multiqc_notrim for trimno, multiqc_trim60 for trim60), with the fastqc of the raw and trimmed fastq
+mqc_name = "multiqc_" + ("notrim" if trims == ["no"] else "trim" + "_".join(trims))
+mqc_trim = "trimno" if trims == ["no"] else ("trim" + trims[0] if len(trims) == 1 else "trim*")
 # bw2 =      ["/home/chuffarf/projects/datashare/"+gse+"/"+sample+"_end-to-end_trim"+trim+"_bowtie2_"+species+"_"+annotation+"_"+foo+"_fsmin150_fsmax180_srt_"+sr_or_pe+"_30_4_RPKM.bw"     for sample in samples for trim in ["no", "30", "60"]]
 # bw3 =      ["/home/chuffarf/projects/datashare/"+gse+"/"+sample+"_end-to-end_trim"+trim+"_bowtie2_"+species+"_"+annotation+"_"+foo+"_fsmin200_fsmax250_srt_"+sr_or_pe+"_30_4_RPKM.bw"     for sample in samples for trim in ["no", "30", "60"]]
 # bw4 =      ["/home/chuffarf/projects/datashare/"+gse+"/"+sample+"_end-to-end_trim"+trim+"_bowtie2_"+species+"_"+annotation+"_"+foo+"_fsmin150_fsmax180_srtcr_"+sr_or_pe+"_30_4_RPKM.bw"     for sample in samples for trim in ["no"]]
@@ -82,9 +88,9 @@ source ~/conda_config.sh
 conda activate mnase_env
 set -u
 
-multiqc --force -o . -n multiqc_notrim \
-  ~/projects/datashare/"""+gse+"""/*_end-to-end_trim*_bowtie2_"""+species+"""_"""+annotation+"""_"""+foo+""".log \
-  ~/projects/datashare/"""+gse+"""/*_end-to-end_trim*_bowtie2_"""+species+"""_"""+annotation+"""_"""+foo+""".bam \
+multiqc --force -o . -n """+mqc_name+""" \
+  ~/projects/datashare/"""+gse+"""/*_end-to-end_"""+mqc_trim+"""_bowtie2_"""+species+"""_"""+annotation+"""_"""+foo+""".log \
+  ~/projects/datashare/"""+gse+"""/*_end-to-end_"""+mqc_trim+"""_bowtie2_"""+species+"""_"""+annotation+"""_"""+foo+"""_srt.flagstat \
   ~/projects/datashare/"""+gse+"""/raw/*_*_fastqc.zip
 
 echo workflow \"02_align_fastq_files.py\" completed at `date`.
@@ -100,14 +106,21 @@ echo workflow \"02_align_fastq_files.py\" completed at `date`.
           
           
 rule align_bowtie:
+    # bowtie2 -> unsorted bam (temporary, deleted at the end of the rule) -> samtools fixmate -m (mate tags; bowtie2 writes the
+    # mates of a pair one after the other, no collate needed) -> sort -> markdup: the _srt.bam has its duplicates MARKED (flag 0x400),
+    # nothing removed (pairs with the same two ends, the best one unmarked; no optical duplicates: read names rewritten by SRA).
+    # By default the pipeline keeps the duplicates (MNase: identical fragments at well positioned nucleosomes are not all PCR
+    # duplicates); to drop them: featureCounts --ignoreDup, bamCoverage --ignoreDuplicates, macs3 --keep-dup 1, samtools view -F 0x400.
     input:
       fastq_info="{prefix}/{sample}_trim{trim}.info",
       bowtie2idx = "/home/chuffarf/projects/datashare/genomes/{species}/{annotation}/{version}/Sequence/Bowtie2Index/genome.1.bt2"
     output:
       log =    "{prefix}/{sample}_{localendtoend}_trim{trim}_bowtie2_{species}_{annotation}_{version}.log",
-      bam =    "{prefix}/{sample}_{localendtoend}_trim{trim}_bowtie2_{species}_{annotation}_{version}.bam",
+      bam =    temp("{prefix}/{sample}_{localendtoend}_trim{trim}_bowtie2_{species}_{annotation}_{version}.bam"),
       srtbam = "{prefix}/{sample}_{localendtoend}_trim{trim}_bowtie2_{species}_{annotation}_{version}_srt.bam",
-      bai =    "{prefix}/{sample}_{localendtoend}_trim{trim}_bowtie2_{species}_{annotation}_{version}_srt.bam.bai"
+      bai =    "{prefix}/{sample}_{localendtoend}_trim{trim}_bowtie2_{species}_{annotation}_{version}_srt.bam.bai",
+      markdup = "{prefix}/{sample}_{localendtoend}_trim{trim}_bowtie2_{species}_{annotation}_{version}_srt.markdup.txt",   # samtools markdup -s: duplicate counts, ESTIMATED_LIBRARY_SIZE
+      flagstat = "{prefix}/{sample}_{localendtoend}_trim{trim}_bowtie2_{species}_{annotation}_{version}_srt.flagstat"     # samtools flagstat, read by multiqc (duplicates per sample)
     threads: 32
     message:  "--- mapping with bowtie2 ---"
     shell:    """
@@ -130,8 +143,12 @@ bowtie2 \
   2> {output.log} \
   | samtools view -bS - > {output.bam}
   
-samtools sort -@ {threads} -T /dev/shm/{wildcards.sample}_{wildcards.localendtoend}_trim{wildcards.trim} -o {output.srtbam} {output.bam}
+tmp=/dev/shm/{wildcards.sample}_{wildcards.localendtoend}_trim{wildcards.trim}
+samtools fixmate -@ {threads} -m -u {output.bam} - \
+  | samtools sort -@ {threads} -u -T ${{tmp}}_sort - \
+  | samtools markdup -@ {threads} -T ${{tmp}}_markdup -s -f {output.markdup} - {output.srtbam}
 samtools index {output.srtbam}
+samtools flagstat -@ {threads} {output.srtbam} > {output.flagstat}
 cat {output.log}
 """
 
