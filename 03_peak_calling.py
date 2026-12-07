@@ -31,19 +31,34 @@ rule target:
 
 
 
-rule bam_to_bedpe:
-    # proper pairs, MAPQ >= 30, |tlen| < 500; macs3 filterdup writes one fragment per line (chr, start, end)
-    input:  "{prefix}_srt.bam",
-    output: "{prefix}_srt_fltr.bedpe.gz",
-    threads: 4
-    shell:"""
-source ~/conda_config.sh; conda activate mnase_env
+fai = "/home/chuffarf/projects/datashare/genomes/"+species+"/"+annotation+"/"+version+"/Sequence/WholeGenomeFasta/genome.fa.fai"
+frag_len = 146   # single-read: fragment length used to extend the reads (as rule bigwig_coverage_advanced_SR of 02_align_fastq_files.py)
+
+# one fragment per line (chr, start, end), whatever the sequencing:
+#   PE: proper pairs, MAPQ >= 30, |tlen| < 500; macs3 filterdup -f BAMPE writes the fragments of the pairs
+#   SR: mapped primary reads, MAPQ >= 30, extended to frag_len bp in the direction of their strand (clipped to the chromosome),
+#       i.e. fragments of fixed length; the rest of the workflow (subsampling, pools, macs3 -f BEDPE, bigwigs) is unchanged
+bam_to_bedpe_pe = """
 tmpdir=$(mktemp -d /dev/shm/bedpe_XXXXXXXX)
-samtools view -@ {threads} -b -f 2 -q 30 -e 'tlen > -500 && tlen < 500 && tlen != 0' -o $tmpdir/fltr.bam {input}
+samtools view -@ {threads} -b -f 2 -q 30 -e 'tlen > -500 && tlen < 500 && tlen != 0' -o $tmpdir/fltr.bam {input.bam}
 macs3 filterdup -f BAMPE -i $tmpdir/fltr.bam --keep-dup all -o $tmpdir/fltr.bedpe
 gzip -c $tmpdir/fltr.bedpe > {output}
 rm -Rf $tmpdir
-    """
+"""
+bam_to_bedpe_sr = """
+samtools view -@ {threads} -b -q 30 -F 0x904 {input.bam} \
+  | bedtools bamtobed -i stdin \
+  | awk -v OFS='\\t' -v d="""+str(frag_len)+""" 'NR == FNR {{len[$1] = $2; next}} {{if ($6 == "-") {{e = $3; s = e - d}} else {{s = $2; e = s + d}}; if (s < 0) s = 0; if (e > len[$1]) e = len[$1]; if (e > s) print $1, s, e}}' {input.fai} - \
+  | gzip -c > {output}
+"""
+
+rule bam_to_bedpe:
+    input:
+      bam = "{prefix}_srt.bam",
+      fai = fai,
+    output: "{prefix}_srt_fltr.bedpe.gz",
+    threads: 4
+    shell: "source ~/conda_config.sh; conda activate mnase_env\n" + (bam_to_bedpe_sr if sr_or_pe == "SR" else bam_to_bedpe_pe)
 
 
 
@@ -85,7 +100,7 @@ rule bigwig_centered_fragments:
     # each fragment -> 101 bp window centered on its midpoint (bamCoverage --extendReads --centerReads), CPM
     input:
       bedpe = "{prefix}.bedpe.gz",
-      fai = "/home/chuffarf/projects/datashare/genomes/"+species+"/"+annotation+"/"+version+"/Sequence/WholeGenomeFasta/genome.fa.fai",
+      fai = fai,
     output: "{prefix}_cr_CPM.bw",
     threads: 8
     run:
