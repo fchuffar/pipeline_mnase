@@ -72,7 +72,7 @@ print(regions_filenames)
 
 
 
-```{r label="blacklist", eval=FALSE}
+```{r label="blacklist", eval=TRUE}
 options(scipen=999)
 if (species=="Mus_musculus" & version=="mm10") {
   # https://zenbu-wiki.gsc.riken.jp/zenbu/wiki/index.php/Uploading_UCSC_repetitive_elements_track
@@ -127,13 +127,11 @@ if (species=="Mus_musculus" & version=="mm10") {
 # Compute matrix
 
 ```{r, label="computeMatrix tss_keys", eval=TRUE}
-# stop("EFN")
+stop("EFN")
 dir.create("tmp", showWarnings=FALSE)
 matrix_filename = paste0("tmp/matrix_", prefix, ".txt.gz")
 # score_filenames
-idx_samples = 1:2
-score_filenames = e$bw[idx_samples]
-names(score_filenames) = rownames(e)[idx_samples]
+score_filenames = e$bw[1]
 brsl = arsl = 5000
 bin_size = 100
 
