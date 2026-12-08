@@ -48,9 +48,9 @@ needed = c(
   "EpiMap selected samples"                  = file.path(E_chk, "samples_selected.tsv"),
   "datashare link (downloads, relative paths)" = "datashare/genomes/Homo_sapiens/UCSC/hg38"
 )
-# features read by the child (peaks: narrow peaks, fatpeaks: broad peaks of macs3, 03_peak_calling.py)
-if (feat_type == "peaks")    needed["macs3 narrow peaks"] = paste0("macs3_output_merged/mrg1.00e-", log10_chk, "_peaks.narrowPeak")
-if (feat_type == "fatpeaks") needed["macs3 broad peaks"]  = paste0("macs3_output_merged/mrgbroad1.00e-", log10_chk, "_peaks.broadPeak")
+# features read by the child, same paths as 99_peaks.Rmd / 99_fatpeaks.Rmd (peaks: narrow peaks, fatpeaks: broad peaks of macs3, 03_peak_calling.py)
+if (feat_type == "peaks")    needed["macs3 narrow peaks"] = paste0("macs3_output/mrg1.00e-", log10_chk, "_peaks.narrowPeak")
+if (feat_type == "fatpeaks") needed["macs3 broad peaks"]  = paste0("macs3_output/mrgbroad1.00e-", log10_chk, "_peaks.broadPeak")
 # results read back when they are not computed (COMPUTEFEATCLASSES = FALSE)
 if (!COMPUTEFEATCLASSES) needed[paste0("previous result ", c("", "_chromhmm", "_repeats", "_shuffled"))] = paste0(out_prefix, c("", "_chromhmm", "_repeats", "_shuffled"), ".tsv")
 chk = data.frame(item = names(needed), path = unname(needed), ok = file.exists(needed))
@@ -523,7 +523,12 @@ go_hyper = function(sel, U, label) {
   sel = intersect(sel, U)
   gs = split(ga$gene[ga$gene %in% U], ga$go[ga$gene %in% U])
   gs = gs[lengths(gs) >= 15 & lengths(gs) <= 500]
-  m = lengths(gs); o = sapply(gs, function(x) sum(x %in% sel))
+  # small universe (few features, e.g. peaks of an input): possibly no GO term of 15 to 500 genes, nothing to test
+  if (length(gs) == 0 | length(sel) == 0) {
+    cat("\n=====", label, ": set", length(sel), "/ universe", length(U), "- no GO term of 15 to 500 genes in the universe (or empty set): not tested\n")
+    return(NULL)
+  }
+  m = lengths(gs); o = vapply(gs, function(x) sum(x %in% sel), integer(1))
   r = data.table(go = names(gs), term = ga$term[match(names(gs), ga$go)], size = m, obs = o, exp = round(length(sel) * m / length(U), 1))
   r[, ratio := round(obs / pmax(exp, .1), 2)]
   r[, p_up := phyper(obs - 1, size, length(U) - size, length(sel), lower.tail = FALSE)][, p_dn := phyper(obs, size, length(U) - size, length(sel))]

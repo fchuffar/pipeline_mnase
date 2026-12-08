@@ -123,12 +123,13 @@ Their GC covers the GC range of the peaks (5 kb tiles average the GC: GC-rich pe
 
 # GC content of the reads
 
-GC content of the raw reads, from FastQC (`multiqc_notrim_data/fastqc_per_sequence_gc_content_plot_Percentages.txt`: per fastq, % of the reads per % GC of the read).
+GC content of the raw reads, from FastQC (`multiqc_trim<trim>_data/fastqc_per_sequence_gc_content_plot_Percentages.txt`, `multiqc_notrim_data/` if `trim` is "no": per fastq, % of the reads per % GC of the read).
 FastQC reports an integer mean %GC (`mqc_fq_pct_gc`); here the mean %GC of a sample (`read_gc`) is recomputed from this distribution, mean of R1 and R2 if PE, to keep the decimals.
 The reads include the ChIP signal: their GC content mixes the GC bias of the library and the GC content of the enriched regions (signal-to-noise ratio).
 
 ```{r read_gc, results="verbatim"}
-gc_file = "multiqc_notrim_data/fastqc_per_sequence_gc_content_plot_Percentages.txt"
+if (!exists("trim")) trim = "60"   # trim of the reads (config, "60" by default)
+gc_file = paste0("multiqc_", if (trim == "no") "notrim" else paste0("trim", trim), "_data/fastqc_per_sequence_gc_content_plot_Percentages.txt")
 if (file.exists(gc_file)) {
   gcd = read.table(gc_file, sep = "\t", header = TRUE, check.names = FALSE, quote = "", comment.char = "", colClasses = "character")
   gc_names = head(gcd$Sample)

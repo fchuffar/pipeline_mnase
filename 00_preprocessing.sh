@@ -77,7 +77,8 @@ ls -lha ~/projects/datashare/${gse}/raw/*.fastq.gz
 snakemake -k -s 01_trim_fastq_files.py --cores 16 -pn
 # on DRAC
 snakemake -k -s 01_trim_fastq_files.py --jobs 100  --cluster "sbatch --account=def-trasler --time=6:0:0 --mem-per-cpu=3G --nodes=1 --ntasks=1 --cpus-per-task={threads} "  --latency-wait 60 -pn
-## TRIMMING: trim60 (decision of 2026-12-07, replaces trimno of 2026-11-27).
+## TRIMMING: trim60 (decision of 2026-12-07, replaces trimno of 2026-11-27): variable trim of config (trim="60" by default, "no": raw fastq),
+##   read by 01_trim_fastq_files.py, the .info of step 4, 02_align_fastq_files.py, 03_peak_calling.py, samples.Rmd, 04_differential_analysis.py.
 ##   01_trim_fastq_files.py: fastqc of the raw fastq + rule trim_fastxtoolkit (fastx_trimmer -l 60: first 60 bases of each read,
 ##   shorter reads kept as they are, no read removed, R1/R2 stay paired) -> raw/<srr>_1_fastxtrimf60.fastq.gz, _2_..., and their fastqc.
 ## Why: reads are 2 x 151 bp on MNase fragments; with trimno, the reads of fragments < 151 bp carry adapter at their 3' end and
@@ -91,40 +92,40 @@ snakemake -k -s 01_trim_fastq_files.py --jobs 100  --cluster "sbatch --account=d
 # 4. Design. Link here samples and fastqz using .info file...
 ## samples.R (GSM, in the order of GSE310360_design.tsv) is written from the GEO series; one .info per GSM from the design table:
 ## the runs of a GSM (column run, ;-separated if several) are joined by commas, as bowtie2 takes them (-1 a_1,b_1 -2 a_2,b_2)
-## two .info per GSM: ${gsm}_trim60.info (trimmed fastq of step 3, used from now on) and ${gsm}_trimno.info (raw fastq, kept for the
-## existing trimno bams and the comparison trimno vs trim60)
+## two .info per GSM: ${gsm}_trim${trim}.info (trim of config, trimmed fastq of step 3, used from now on) and ${gsm}_trimno.info
+## (raw fastq, kept for the existing trimno bams and the comparison trimno vs trim60)
+source config; echo ${trim}
 cat samples.R
 cd ~/projects/datashare/${gse}/
 rawdir=/home/chuffarf/projects/datashare/${gse}/raw
 tail -n +2 ~/projects/${project}/results/${gse}/GSE310360_design.tsv | cut -f1,2 | while read gsm runs
 do
-  for trim in no 60
+  for t in `echo no ${trim} | tr ' ' '\n' | sort -u`
   do
-    if [ ${trim} = "no" ]; then sfx=""; else sfx="_fastxtrimf${trim}"; fi
+    if [ ${t} = "no" ]; then sfx=""; else sfx="_fastxtrimf${t}"; fi
     r1=`echo ${runs} | tr ';' '\n' | sed "s|^|${rawdir}/|; s|$|_1${sfx}.fastq.gz|" | paste -sd,`
     r2=`echo ${runs} | tr ';' '\n' | sed "s|^|${rawdir}/|; s|$|_2${sfx}.fastq.gz|" | paste -sd,`
-    echo " -1 ${r1} -2 ${r2} " > ${gsm}_trim${trim}.info
+    echo " -1 ${r1} -2 ${r2} " > ${gsm}_trim${t}.info
   done
 done
 ls *_trimno.info | wc -l   # 15 expected
-ls *_trim60.info | wc -l   # 15 expected
-cat *_trim60.info
+ls *_trim${trim}.info | wc -l   # 15 expected
+cat *_trim${trim}.info
 ## check that the fastq of the .info exist (step 3 done)
-cat *_trim60.info | tr ' ,' '\n\n' | grep fastq.gz | while read f; do [ -f ${f} ] || echo "missing: ${f}"; done
+cat *_trim${trim}.info | tr ' ,' '\n\n' | grep fastq.gz | while read f; do [ -f ${f} ] || echo "missing: ${f}"; done
 cd ~/projects/${project}/results/${gse}/
 ## generic version (samples deduced from raw/<sample>_R1.fastq.gz, see chip_histurn/00_custom_preprocessing.sh)
 # samples=`ls ${rawdir}/*_R1.fastq.gz | xargs -n1 basename | sed 's/_R1\.fastq\.gz$//' | sort -u`
 
 ## 5. Align and wiggle
 cd ~/projects/${project}/results/${gse}/
-## set targets in 02_align_fastq_files.py: trim "60" (see step 3; "no" for the former trimno bams), then launch pipeline on a node.
-## NB: the trim is in the file names (<gsm>_end-to-end_trim60_bowtie2_...): "trimno" is hard-coded downstream
-##   (bam_prefix of 03_peak_calling.py, e$bam / e$bw of samples.Rmd, ...), to switch to trim60 before steps 6-8.
+## 02_align_fastq_files.py aligns the fastq of <gsm>_trim<trim>.info (trim of config, see step 3): bams <gsm>_end-to-end_trim<trim>_bowtie2_...,
+##   read downstream with the same trim (03_peak_calling.py, samples.Rmd, 04_differential_analysis.py); QC: multiqc_trim<trim>.html
 snakemake -k -s 02_align_fastq_files.py --cores 16 -pn
 # on DRAC
 snakemake -k -s 02_align_fastq_files.py --jobs 200  --cluster "sbatch --account=def-trasler --time=6:0:0 --mem-per-cpu=3G --nodes=1 --ntasks=1 --cpus-per-task={threads} "  --latency-wait 60 -pn
 ## QC is there:
-echo ${project}/results/${gse}/multiqc_notrim.html
+echo ${project}/results/${gse}/multiqc_trim${trim}.html   # multiqc_notrim.html if trim="no"
 
 ## 6. Biostat, QC
 echo '
@@ -150,8 +151,8 @@ cp 03_peak_calling_groups.GSE310360.py 03_peak_calling_groups.py   # then edit g
 cat 03_peak_calling_groups.py
 ## outputs: datashare/${gse}/pool<group>_n<nfrag>.bedpe.gz and _cr_CPM.bw,
 ##   macs3_output/<chip>_<narrow|broad><q>_peaks.<narrow|broad>Peak (e.g. macs3_output/H3K4me3_narrow1.00e-10_peaks.narrowPeak)
-## caveat: the features of step 8 (99_peaks.Rmd, 99_fatpeaks.Rmd) still read macs3_output_merged/mrg<q>_peaks.narrowPeak (one pool, no mark):
-##   to adapt (e.g. a prefix per mark) before the differential analysis of this study
+## the features of step 8 read macs3_output/mrg<q>_peaks.narrowPeak (99_peaks.Rmd, prefix peaks<N>) and
+##   macs3_output/mrgbroad<q>_peaks.broadPeak (99_fatpeaks.Rmd, prefix fatpeaks<N>): links to the peaks of the chosen group (below)
 ## launch pipeline on a node:
 snakemake -k -s 03_peak_calling.py --cores 16 -pn
 # on DRAC
@@ -159,12 +160,14 @@ snakemake -k -s 03_peak_calling.py --jobs 200  --cluster "sbatch --account=def-t
 
 # hack (TODO: solve it)
 cd ~/projects/${project}/results/${gse}/macs3_output                 
-ln -s H3K4me3_narrow1.00e-10_peaks.narrowPeak  mrg1.00e-10_peaks.narrowPeak                                           
-ln -s H3K4me3_narrow1.00e-25_peaks.narrowPeak  mrg1.00e-25_peaks.narrowPeak                                           
-ln -s H3K4me3_narrow1.00e-3_peaks.narrowPeak   mrg1.00e-3_peaks.narrowPeak                 
-ln -s H3K4me3_narrow1.00e-50_peaks.narrowPeak  mrg1.00e-50_peaks.narrowPeak                                           
-ln -s H3K4me3_narrow1.00e-5_peaks.narrowPeak   mrg1.00e-5_peaks.narrowPeak                 
-ln -s H3K4me3_narrow1.00e-99_peaks.narrowPeak  mrg1.00e-99_peaks.narrowPeak                                           
+ls -lha
+# ln -s input_me3_narrow1.00e-3_peaks.narrowPeak   mrg1.00e-3_peaks.narrowPeak                 
+ln -s input_me3_narrow1.00e-5_peaks.narrowPeak   mrg1.00e-5_peaks.narrowPeak                 
+ln -s input_me3_narrow1.00e-10_peaks.narrowPeak  mrg1.00e-10_peaks.narrowPeak                                           
+ln -s input_me3_narrow1.00e-25_peaks.narrowPeak  mrg1.00e-25_peaks.narrowPeak                                           
+ln -s input_me3_narrow1.00e-50_peaks.narrowPeak  mrg1.00e-50_peaks.narrowPeak                                           
+ln -s input_me3_narrow1.00e-99_peaks.narrowPeak  mrg1.00e-99_peaks.narrowPeak                                           
+## broad peaks (fatpeaks<N>), same group: for q in 5 10 25 50 99; do ln -sfn input_me3_broad1.00e-${q}_peaks.broadPeak mrgbroad1.00e-${q}_peaks.broadPeak; done
 cd ~/projects/${project}/results/${gse}/
 
 ## 8. Differential analysis
@@ -176,8 +179,9 @@ cd ~/projects/${project}/results/${gse}/
 ##   newer than pf_<prefix>.rds, so that the rule is not run
 ## FORCE: snakemake -R <rule> (e.g. -R count to recount and redo everything downstream, -R da to redo the models)
 ## after a killed run: --rerun-incomplete
+# cp 04_differential_analysis_sa.GSE310360.py 04_differential_analysis_sa.py
 cd ~/projects/${project}/results/${gse}/
-snakemake -k -s 04_differential_analysis.py --cores 16 -pn
+snakemake -k -s 04_differential_analysis.py --cores 32 -pn
 # on DRAC
 snakemake -k -s 04_differential_analysis.py --jobs 50 --cluster "sbatch --account=def-trasler --time=6:0:0 --mem-per-cpu=3G --nodes=1 --ntasks=1 --cpus-per-task={threads} " --latency-wait 60 -pn
 ## DAG of the rules
@@ -185,6 +189,11 @@ snakemake -s 04_differential_analysis.py --rulegraph | dot -Tpdf > dag_rules.pdf
 
 
 
+
+
+
+
+## Back up snippets
 
 
 # bed form gft
