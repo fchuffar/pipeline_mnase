@@ -7,9 +7,10 @@ def c(*args): return list(args)
 exec(open("samples.R").read())
 
 foo=version
-# trim of the fastq to align (one .info per sample and trim, written at step 4 of 00_preprocessing.sh: <sample>_trim<trim>.info):
-#   "60": reads cut to 60 bases (01_trim_fastq_files.py, decision of 2026-12-07); "no": raw fastq (former trimno bams)
-trims = ["60"]
+# trim of the fastq to align, from config (trim="60" by default; "no": raw fastq, former trimno bams); one .info per sample and trim,
+#   written at step 4 of 00_preprocessing.sh: <sample>_trim<trim>.info
+if "trim" not in globals(): trim = "60"
+trims = [trim]
 bam_srt = ["/home/chuffarf/projects/datashare/"+gse+"/"+sample+"_end-to-end_trim"+trim+"_bowtie2_"+species+"_"+annotation+"_"+foo+"_srt.bam"             for sample in samples for trim in trims]
 # bam_mmq = ["/home/chuffarf/projects/datashare/"+gse+"/"+sample+"_end-to-end_trim"+trim+"_bowtie2_"+species+"_"+annotation+"_"+foo+"_srt_mmq"+mmq+".bam"    for sample in samples for trim in ["30"] for mmq in ["0", "30"]]
 # bw =      ["/home/chuffarf/projects/datashare/"+gse+"/"+sample+"_end-to-end_trim"+trim+"_bowtie2_"+species+"_"+annotation+"_"+foo+"_srt_"+sr_or_pe+"_30_4_RPKM.bw"     for sample in samples for trim in ["no"]]

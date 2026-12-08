@@ -67,10 +67,28 @@ echo workflow \"04_differential_analysis.py\" completed at `date`.
           """
 
 
+# inputs of the count of <prefix>: what the counts really depend on, so that new peaks or new bams trigger the recount and
+#   everything downstream (no need to remove the rds by hand); snakemake compares the dates (a symlink: the latest of link and target)
+#   - the bams counted (e$bam of samples.Rmd: <sample>_end-to-end_trim<trim>_..._srt.bam, trim of config, "60" by default)
+#   - peaks<N>[q<M>] (99_peaks.Rmd): the macs3 narrow peaks at q < 1e-<N>, macs3_output/mrg1.00e-<N>_peaks.narrowPeak, and
+#     fatpeaks<N> (99_fatpeaks.Rmd): the broad peaks, macs3_output/mrgbroad1.00e-<N>_peaks.broadPeak (links to the peaks of a group,
+#     see 00_preprocessing.sh step 7); tiles, rmsk, ...: the genome only, nothing more to declare
+if "trim" not in globals(): trim = "60"
+def c(*args): return list(args)   # to read samples.R
+exec(open("samples.R").read())
+bams = ["/home/chuffarf/projects/datashare/"+gse+"/"+s+"_end-to-end_trim"+trim+"_bowtie2_"+species+"_"+annotation+"_"+version+"_srt.bam" for s in samples]
+def count_inputs(wildcards):
+  ret = {"rmd": "03_count.Rmd", "bams": bams}
+  m = re.match(r"^(peaks|fatpeaks)([0-9]+)(?:q[0-9]+)?$", wildcards.prefix)
+  if m and m.group(1) == "peaks":       # narrow peaks (99_peaks.Rmd)
+    ret["peaks"] = "macs3_output/mrg1.00e-"+m.group(2)+"_peaks.narrowPeak"
+  if m and m.group(1) == "fatpeaks":    # broad peaks (99_fatpeaks.Rmd)
+    ret["peaks"] = "macs3_output/mrgbroad1.00e-"+m.group(2)+"_peaks.broadPeak"
+  return ret
+
 rule count:
     # featureCounts on the features of <prefix> (COUNT = TRUE), FRiP and tss_ratio
-    input:
-      rmd = "03_count.Rmd",
+    input: unpack(count_inputs)
     output:
       html       = "03_count_{prefix}.html",
       raw_counts = "datashare/"+gse+"/raw_counts_{prefix}.rds",
@@ -95,23 +113,17 @@ rule features_classes:
     threads: 4
     shell: env + render("04_features_classes.Rmd", 'gse = "'+gse+'"; prefix = "{wildcards.prefix}"; COMPUTEFEATCLASSES = TRUE;', "{output.html}")
 
-# tiles of the gcapc mixture, in this order: raw_counts_<tile_prefix>.rds and pf_<tile_prefix>.rds if 03_count.Rmd exported them,
-#   else the featureCounts table <tile_prefix>_count.txt if it is there (same order as in 04_gcapc.Rmd),
-#   else raw_counts_<tile_prefix>.rds and pf_<tile_prefix>.rds made by rule count (dependency: the tiles are counted first, long)
+# tiles of the gcapc mixture: always raw_counts_<tile_prefix>.rds and pf_<tile_prefix>.rds of rule count, so that the tiles are
+#   recounted like the peaks (new bams, e.g. another trim); no shortcut through an existing <tile_prefix>_count.txt any more: it could
+#   be the table of former bams (e.g. trimno), not declared as depending on them. Long (the tiles are counted first, once per bams).
 def gcapc_inputs(wildcards):
-  tile_rds = "datashare/"+gse+"/raw_counts_"+wildcards.tile_prefix+".rds"
-  tile_txt = wildcards.tile_prefix+"_count.txt"
-  ret = {
+  return {
     "rmd":        "04_gcapc.Rmd",
     "raw_counts": "datashare/"+gse+"/raw_counts_"+wildcards.prefix+".rds",
     "pf":         "datashare/"+gse+"/pf_"+wildcards.prefix+".rds",
+    "tiles":      "datashare/"+gse+"/raw_counts_"+wildcards.tile_prefix+".rds",
+    "tiles_pf":   "datashare/"+gse+"/pf_"+wildcards.tile_prefix+".rds",
   }
-  if os.path.exists(tile_rds) or not os.path.exists(tile_txt):
-    ret["tiles"]    = tile_rds
-    ret["tiles_pf"] = "datashare/"+gse+"/pf_"+wildcards.tile_prefix+".rds"
-  else:
-    ret["tiles"]    = tile_txt
-  return ret
 
 rule gcapc:
     # GC normalization factors of the peaks of <prefix>: gcapc mixture (background / signal) fitted per sample on the tiles of <tile_prefix>,

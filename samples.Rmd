@@ -9,27 +9,29 @@ This section defines the experimental design and associates each sample with its
 
 ```{r sample_R}
 source("samples.R")
+# trim of the reads (config, "60" by default): in the bam / bigwig names and the multiqc of 02_align_fastq_files.py
+if (!exists("trim")) trim = "60"
 e = data.frame(
   gsm = samples,
-  bam = paste0("/home/chuffarf/projects/datashare/", gse, "/", samples, "_end-to-end_trimno_bowtie2_", species, "_", annotation, "_", version, "_srt.bam"),
-  bw = paste0("/home/chuffarf/projects/datashare/", gse, "/", samples, "_end-to-end_trim30_bowtie2_", species, "_", annotation, "_", version, "_srt_", sr_or_pe, "_30_4_RPKM.bw")
+  bam = paste0("/home/chuffarf/projects/datashare/", gse, "/", samples, "_end-to-end_trim", trim, "_bowtie2_", species, "_", annotation, "_", version, "_srt.bam"),
+  bw = paste0("/home/chuffarf/projects/datashare/", gse, "/", samples, "_end-to-end_trim", trim, "_bowtie2_", species, "_", annotation, "_", version, "_srt_", sr_or_pe, "_30_4_RPKM.bw")
 )
 rownames(e) = e$gsm
 e$null = factor(1)
 factoi = c()
 ```
 
-MultiQC metrics (`multiqc_notrim_data/`, written by `02_align_fastq_files.py`), one value per sample, columns `mqc_*`:
+MultiQC metrics (`multiqc_trim<trim>_data/`, or `multiqc_notrim_data/` if `trim` is "no", written by `02_align_fastq_files.py`), one value per sample, columns `mqc_*`:
 
 - bowtie2 alignment of the BAM of `e$bam` (`multiqc_bowtie2.txt`): total pairs (or reads), overall alignment rate, % pairs aligned once / several times / not concordantly;
-- FastQC of the raw fastq (`multiqc_general_stats.txt`, rows `<sample>_R1` or `<sample>_trimno_R1`): number of sequences (R1), % duplicates, % GC and mean read length (mean of R1 and R2 if PE).
+- FastQC of the raw fastq (`multiqc_general_stats.txt`, rows `<sample>_R1` or `<sample>_trim<trim>_R1`): number of sequences (R1), % duplicates, % GC and mean read length (mean of R1 and R2 if PE).
 
 ```{r multiqc}
-mqc_dir = "multiqc_notrim_data"
+mqc_dir = paste0("multiqc_", if (trim == "no") "notrim" else paste0("trim", trim), "_data")
 if (file.exists(file.path(mqc_dir, "multiqc_bowtie2.txt"))) {
-  # bowtie2: one row per BAM, <sample>_end-to-end_trimno_bowtie2_<species>_<annotation>_<version>
+  # bowtie2: one row per BAM, <sample>_end-to-end_trim<trim>_bowtie2_<species>_<annotation>_<version>
   bt = read.table(file.path(mqc_dir, "multiqc_bowtie2.txt"), sep = "\t", header = TRUE, check.names = FALSE, quote = "", comment.char = "")
-  bt = bt[grepl(paste0("_end-to-end_trimno_bowtie2_", species, "_", annotation, "_", version, "$"), bt$Sample), ]
+  bt = bt[grepl(paste0("_end-to-end_trim", trim, "_bowtie2_", species, "_", annotation, "_", version, "$"), bt$Sample), ]
   bt$gsm = sub("_end-to-end_.*", "", bt$Sample)
   bt = bt[match(e$gsm, bt$gsm), ]
   e$mqc_bt2_total     = bt$total_reads
@@ -45,7 +47,7 @@ if (file.exists(file.path(mqc_dir, "multiqc_general_stats.txt"))) {
   gs = read.table(file.path(mqc_dir, "multiqc_general_stats.txt"), sep = "\t", header = TRUE, check.names = FALSE, quote = "", comment.char = "")
   gs_names = head(gs$Sample)
   gs = gs[grepl("_R[12]$", gs$Sample), , drop = FALSE]
-  gs$gsm = sub("(_trim[^_]*)?_R[12]$", "", gs$Sample)   # <sample>_R1 or <sample>_trimno_R1 (raw fastq named <sample>_trimno_R1.fastq.gz)
+  gs$gsm = sub("(_trim[^_]*)?_R[12]$", "", gs$Sample)   # <sample>_R1 or <sample>_trim<trim>_R1 (raw fastq named <sample>_trim<trim>_R1.fastq.gz)
   # no fastq named <sample>_R1 / _R2 of the samples (e.g. SRA fastq <run>_1 / _2): no FastQC metrics
   if (nrow(gs) > 0 && any(gs$gsm %in% e$gsm)) {
     r1 = gs[grepl("_R1$", gs$Sample), ]; r1 = r1[match(e$gsm, r1$gsm), ]

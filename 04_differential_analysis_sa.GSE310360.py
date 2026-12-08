@@ -1,8 +1,9 @@
 # parameters of 04_differential_analysis.py (included by it): feature sets, normalizations, models and comb-p seeds
-prefixes        = ["peaks10"]
+prefixes        = ["peaks5", "peaks10", "peaks25"]
 model_func_names = ["deseq2", "deseq2gcapctiles1000"]   # positional pipeline (count -> da -> combp -> models)
+model_func_names = ["deseq2gcapctiles1000"]   # positional pipeline (count -> da -> combp -> models)
 models = [
-  "status",                              
+  "mark",                              
   # "status",                    
   # "status+LF1",                
   # "status+LF1+LF2",            
@@ -18,5 +19,6 @@ models = [
 ]
 pval_threshs = ["0.05", "0.01", "0.001", "0.0001"]
 pval_threshs = ["0.05", "0.01"]
+pval_threshs = ["0.05"]
 # rule count (03_count.Rmd): "TRUE" runs featureCounts, "FALSE" reads back the counts already there (<prefix>_count.txt)
 count = "TRUE"
