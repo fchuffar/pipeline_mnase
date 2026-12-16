@@ -161,9 +161,10 @@ pool_der = function(gl) {
   gl = gl[!sapply(gl, is.null)]   # comb-p not run for this seed
   if (length(gl) == 0) {return(NULL)}
   p = reduce(suppressWarnings(do.call(c, unname(gl))))
-  memb = matrix(sapply(gl, function(g) overlapsAny(p, g)), nrow = length(p), dimnames = list(NULL, names(gl)))
-  p$n_sets = rowSums(memb)
-  p$sets = apply(memb, 1, function(x) paste(names(gl)[x], collapse = ";"))
+  # one column per DER set (unlist + ncol: also right when no DER at all, length(p) = 0, where sapply would return a list)
+  memb = matrix(unlist(lapply(gl, function(g) overlapsAny(p, g))), nrow = length(p), ncol = length(gl), dimnames = list(NULL, names(gl)))
+  p$n_sets = as.integer(rowSums(memb))
+  p$sets = if (length(p) > 0) apply(memb, 1, function(x) paste(names(gl)[x], collapse = ";")) else character(0)
   metadata(p)$n_sets = length(gl)
   p
 }
@@ -201,6 +202,11 @@ Annotated pooled DER, written to `04_models_<prefix>_der_pooled_<seed>_annot.bed
 - from the features of `r prefix` overlapping it (`04_features_classes.Rmd`, `features_classes_<prefix>*.tsv`, if present): `n_peaks`, `class` (highest priority class, i.e. lowest number), `fe_max` (max fold enrichment), `dist_tss` (min distance to a TSS, bp), `genes` (nearest genes of its peaks) and `dist_gene` (min distance), `cytoband`, `stain` (Giemsa), `chromhmm_testis` (most frequent state).
 
 ```{r der_pool_annot, results="verbatim"}
+# no DER in any model and seed (e.g. a feature set with few features): nothing more to describe, the report stops here
+if (sum(sapply(pools, length)) == 0) {
+  cat("No DER in any model and seed (", paste(models, collapse = ", "), "; seeds ", paste(pval_threshs, collapse = ", "), "): the following sections (annotation, up / down, overlaps, l2fc) are not computed.\n", sep = "")
+  knitr::knit_exit()
+}
 w0 = ew[[1]]
 stopifnot(all(sapply(ew, function(w) identical(w$probes, w0$probes))))   # all ewas files have the same windows
 w_gr = GRanges(w0$chrom, IRanges(w0$end, w0$end))   # windows as summits

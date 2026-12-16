@@ -10,12 +10,18 @@ fastq_trim30_R1 = get_files("~/projects/datashare/"+gse+"/raw", "1.fastq.gz", "~
 fastq_trim30_R2 = get_files("~/projects/datashare/"+gse+"/raw", "2.fastq.gz", "~/projects/datashare/"+gse+"/raw", "2_fastxtrimf30.fastq.gz")
 # fastq_trim30 = get_files("~/projects/datashare/"+gse+"/raw", ".fastq.gz", "~/projects/datashare/"+gse+"/raw", "_fastxtrimf30.fastq.gz")
 
-fastq_trim60_R1 = get_files("~/projects/datashare/"+gse+"/raw", "_1.fastq.gz", "~/projects/datashare/"+gse+"/raw", "_1_fastxtrimf60.fastq.gz")
-fastq_trim60_R2 = get_files("~/projects/datashare/"+gse+"/raw", "_2.fastq.gz", "~/projects/datashare/"+gse+"/raw", "_2_fastxtrimf60.fastq.gz")
-fastqc_trim60 = [f.replace(".fastq.gz", "_fastqc.zip") for f in fastq_trim60_R1 + fastq_trim60_R2]
+# trim of config ("60" by default): length kept by fastx_trimmer; "no": fastqc only
+if "trim" not in globals(): trim = "60"
+# raw fastq: every raw/*.fastq.gz that is not itself a trimmed fastq (_fastxtrimf<N>), paired-end (<run>_1 / _2.fastq.gz)
+# as well as single-read (<run>.fastq.gz)
+rawdir = os.path.expanduser("~/projects/datashare/"+gse+"/raw")
+fastq_raw = sorted([os.path.join(rawdir, f) for f in os.listdir(rawdir) if f.endswith(".fastq.gz") and "_fastxtrimf" not in f])
+# <fastq>_fastxtrimf<trim>.fastq.gz for each raw fastq (R1 and R2 cut the same way: the pairs stay synchronised), and their fastqc
+fastq_trim  = [f.replace(".fastq.gz", "_fastxtrimf"+trim+".fastq.gz") for f in fastq_raw] if trim != "no" else []
+fastqc_trim = [f.replace(".fastq.gz", "_fastqc.zip") for f in fastq_trim]
 
-# fastqc of the raw fastq only (the trimmed fastq have their own list above)
-fastqc = [f.replace(".fastq.gz", "_fastqc.zip") for f in get_files("~/projects/datashare/"+gse+"/raw", "_[12].fastq.gz", "~/projects/datashare/"+gse+"/raw", "_[12].fastq.gz")]
+# fastqc of the raw fastq (the trimmed fastq have their own list above)
+fastqc = [f.replace(".fastq.gz", "_fastqc.zip") for f in fastq_raw]
 
 
 localrules: target
@@ -29,9 +35,8 @@ rule target:
       # fastq_trim30,
       # fastq_trim30_R1,
       # fastq_trim30_R2,
-      fastq_trim60_R1,   # trim60: reads cut to their first 60 bases (adapter in the reads only for fragments < 60 bp)
-      fastq_trim60_R2,
-      fastqc_trim60,
+      fastq_trim,    # trim60 (default): reads cut to their first 60 bases (adapter in the reads only for fragments < 60 bp)
+      fastqc_trim,
       # "/home/chuffarf/projects/datashare/GSE55819/raw/SRR1647907_fastxtrimf30.fastq.gz",
       # "/home/chuffarf/projects/datashare/GSE55819/raw/SRR1647908_fastxtrimf30.fastq.gz",
       # "/home/chuffarf/projects/datashare/GSE55819/raw/SRR1647909_fastxtrimf30.fastq.gz",
@@ -55,8 +60,9 @@ rule trim_fastxtoolkit:
     # keeps the first {trim} bases of each read (reads shorter than {trim} are kept as they are, no read removed:
     # R1 and R2 stay paired). Fixed length, no adapter sequence needed: the reads of a fragment longer than {trim} bp
     # no longer contain adapter, so bowtie2 --end-to-end aligns fragments down to ~{trim} bp (vs ~125 bp for trimno, 2 x 151 bp).
+    # Paired-end (<run>_1 / _2) or single-read (<run>): any raw fastq, but not an already trimmed one.
     wildcard_constraints:
-      prefix = ".*_[12]",
+      prefix = "(?:(?!_fastxtrimf)[^/])+",   # a prefix that does not contain _fastxtrimf
       trim = "[0-9]+",
     input:
       fastqgz="{path}/raw/{prefix}.fastq.gz",

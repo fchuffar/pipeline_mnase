@@ -19,6 +19,7 @@ knitr::opts_chunk$set(collapse=TRUE, comment = "#>", fig.width=9, fig.height=6, 
 ```{r}
 source("common.R")
 source("config")
+if (!exists("trim")) trim = "60"   # trim of the reads (config, "60" by default)
 prefix = "da_tiles"
 ```
 
@@ -35,8 +36,8 @@ This section defines the experimental design and associates each sample with its
 source("samples.R")
 e = data.frame(
   gsm = samples,
-  bam = paste0("/home/chuffarf/projects/datashare/", gse, "/", samples, "_end-to-end_trimno_bowtie2_", species, "_", annotation, "_", version, "_srt.bam"),
-  bw = paste0("/home/chuffarf/projects/datashare/", gse, "/", samples, "_end-to-end_trim30_bowtie2_", species, "_", annotation, "_", version, "_srt_", sr_or_pe, "_30_4_RPKM.bw")
+  bam = paste0("/home/chuffarf/projects/datashare/", gse, "/", samples, "_end-to-end_trim", trim, "_bowtie2_", species, "_", annotation, "_", version, "_srt.bam"),
+  bw = paste0("/home/chuffarf/projects/datashare/", gse, "/", samples, "_end-to-end_trim", trim, "_bowtie2_", species, "_", annotation, "_", version, "_srt_", sr_or_pe, "_30_4_RPKM.bw")
 )
 rownames(e) = e$gsm
 
