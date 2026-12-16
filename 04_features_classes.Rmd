@@ -49,8 +49,8 @@ needed = c(
   "datashare link (downloads, relative paths)" = "datashare/genomes/Homo_sapiens/UCSC/hg38"
 )
 # features read by the child (peaks: narrow peaks, fatpeaks: broad peaks of macs3, 03_peak_calling.py)
-if (feat_type == "peaks")    needed["macs3 narrow peaks"] = paste0("macs3_output_merged/mrg1.00e-", log10_chk, "_peaks.narrowPeak")
-if (feat_type == "fatpeaks") needed["macs3 broad peaks"]  = paste0("macs3_output_merged/mrgbroad1.00e-", log10_chk, "_peaks.broadPeak")
+if (feat_type == "peaks")    needed["macs3 narrow peaks"] = paste0("macs3_output/mrg1.00e-", log10_chk, "_peaks.narrowPeak")
+if (feat_type == "fatpeaks") needed["macs3 broad peaks"]  = paste0("macs3_output/mrgbroad1.00e-", log10_chk, "_peaks.broadPeak")
 # results read back when they are not computed (COMPUTEFEATCLASSES = FALSE)
 if (!COMPUTEFEATCLASSES) needed[paste0("previous result ", c("", "_chromhmm", "_repeats", "_shuffled"))] = paste0(out_prefix, c("", "_chromhmm", "_repeats", "_shuffled"), ".tsv")
 chk = data.frame(item = names(needed), path = unname(needed), ok = file.exists(needed))

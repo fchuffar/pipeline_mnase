@@ -198,17 +198,23 @@ write.table(bed_regions, file = paste0("features_merged_", prefix, ".bed"), sep 
 ## Fingerprint (`raw_counts`)
 
 ```{r fingerprint}
-data = as.matrix(t(raw_counts))
-# Compute cumulative signal fractions for each row
-cs = t(apply(data, 1, function(x) cumsum(sort(x)) / sum(x)))
+# Cumulative fraction of the signal along the ranked features, one curve per sample. Computed column by column and kept at n_fp
+#   ranks only (evenly spaced): same curve, but no samples x features double matrix nor millions of points per line to plot
+#   (with tiles, 3 M features x many samples, the former version, t(apply(...)) and matplot of all the points, ran out of memory)
+n_fp = 1000
+cs = sapply(colnames(raw_counts), function(s) {
+  x = sort(as.numeric(raw_counts[, s]))
+  y = cumsum(x) / sum(x)
+  y[unique(round(seq(1, length(y), length.out = n_fp)))]
+})
+rk = seq(0, 1, length.out = nrow(cs))
 
 fois = factoi[sapply(factoi, function(fa) {class(e[[fa]])})=="factor"]
 for (foi in c("null", fois)) {
   layout(1, respect=TRUE)
-  col = as.numeric(e[,foi])
-  names(col)=rownames(e)
-  matplot(t(cs), type="l", lty=1, col=adjustcolor(col, alpha.f=0.7),
-    xlab="Ranked genomic features",
+  col = as.numeric(e[colnames(raw_counts), foi])
+  matplot(rk, cs, type="l", lty=1, col=adjustcolor(col, alpha.f=0.7),
+    xlab="Ranked genomic features (fraction)",
     ylab="Cumulative fraction of signal")
   legend("topleft", col=1:length(levels(e[,foi])), levels(e[,foi]), pch=16, title=foi)
 }
@@ -218,11 +224,21 @@ for (foi in c("null", fois)) {
 ## CP100M norm counts
 
 ```{r norm_counts_cp100m, fig.height=4.5}
-norm_counts_cp100m = t(t(raw_counts) / apply(raw_counts, 2, sum) * 100000000)
+# memory: with tiles (millions of features x many samples) each copy of the count matrix is large; the densities are drawn on at most
+#   1e6 values drawn at random, the PCA use the most variable features (top_var), large intermediate objects are removed
+dens_values = function(mat, n = 1e6) {N = length(mat); if (N > n) {set.seed(1); mat[sample.int(N, n)]} else as.vector(mat)}   # values drawn by index (no full copy)
+# indices of the n features of highest variance of log2(x + 1), computed by blocks of rows (no full log2 copy of the matrix)
+top_var = function(mat, n, block = 2e5) {
+  v = unlist(lapply(split(seq_len(nrow(mat)), ceiling(seq_len(nrow(mat)) / block)), function(i) apply(log2(mat[i, , drop = FALSE] + 1), 1, var)))
+  order(-v)[seq_len(min(n, nrow(mat)))]
+}
+norm_counts_cp100m = sweep(raw_counts, 2, colSums(raw_counts) / 1e8, "/")
 apply(norm_counts_cp100m, 2, sum)
 layout(matrix(1:2, 1), respect=TRUE)
-plot(density(norm_counts_cp100m))
-plot(density(log2(norm_counts_cp100m+1)))
+dv = dens_values(norm_counts_cp100m)
+plot(density(dv))
+plot(density(log2(dv+1)))
+rm(dv)
 
 ```
 
@@ -250,10 +266,13 @@ head(norm_counts_deseq[,1:3])
 dim(norm_counts_deseq)
 
 saveRDS(norm_counts_deseq, paste0("norm_counts_deseq_", prefix, ".rds"))
+rm(countData, dds); invisible(gc())   # memory: only norm_counts_deseq is used further
 
 layout(matrix(1:2, 1), respect=TRUE)
-plot(density(norm_counts_deseq))
-plot(density(log2(norm_counts_deseq+1)))
+dv = dens_values(norm_counts_deseq)
+plot(density(dv))
+plot(density(log2(dv+1)))
+rm(dv)
 ```
 
 
@@ -428,8 +447,7 @@ PCA on `log2(DESeq2 norm counts + 1)` of the 5000 most variable features. For ea
 
 ```{r report_pca, fig.height=9, results="verbatim"}
 nb_pc = 5
-l = log2(norm_counts_deseq + 1)
-l = l[order(-apply(l, 1, var))[1:min(5000, nrow(l))], ]
+l = log2(norm_counts_deseq[top_var(norm_counts_deseq, 5000), , drop = FALSE] + 1)   # 5000 most variable features (as before)
 pca = prcomp(t(l))
 ve = pca$sdev^2 / sum(pca$sdev^2) * 100
 pca_assoc = sapply(1:nb_pc, function(k) {
@@ -476,9 +494,13 @@ norm_counts = list(
   CP100M = norm_counts_cp100m
 )
 
+# features: all if there are less than n_pca_max of them (peaks: unchanged), else the n_pca_max most variable ones (tiles: memory)
+if (!exists("n_pca_max")) {n_pca_max = 1e5}
 for (k in names(norm_counts)) {
   print(k)
-  data = log2(as.matrix(t(norm_counts[[k]]))+1)
+  idx = if (nrow(norm_counts[[k]]) > n_pca_max) top_var(norm_counts[[k]], n_pca_max) else seq_len(nrow(norm_counts[[k]]))
+  print(paste0("features used: ", length(idx), " / ", nrow(norm_counts[[k]])))
+  data = log2(t(norm_counts[[k]][idx, , drop = FALSE]) + 1)
   pca = prcomp(data, scale=FALSE)
   v = pca$sdev * pca$sdev
   p = v / sum(v) * 100

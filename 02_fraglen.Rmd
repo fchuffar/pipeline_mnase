@@ -55,8 +55,9 @@ foo = lapply(rownames(e), function(gsm) {
 
 ## One histogram for all sample
 
-```{r}
+```{r load_hists}
 convs = sapply(rownames(e), function(gsm) {
+  print(gsm)
   h = mread.table(paste0(prefix, "/", gsm, ".txt"), header=TRUE)
   conv = stats::ksmooth(h[,1], h[,2]/sum(h[,2]), "normal", bandwidth=5)
   conv

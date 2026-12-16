@@ -24,8 +24,16 @@ exec(open("config").read())
 include: "04_differential_analysis_sa.py"   # prefixes, model_func_names, models, pval_threshs, count
 lf_k         = 10        # latent factors written by 04_da.Rmd (lf_k, default 10): the formulas can use LF1..LF<lf_k>
 
+# the permuted models (models_rnd of 04_differential_analysis_sa.py, built by exp_grp.R) stop after da: they are
+#   there for the null distribution of the per-feature statistics (04_random.Rmd), not for DER. Listed by name
+#   rather than matched on a substring, because the permuted term is named after the permuted variable
+#   (fi_grouprnd<i>, log2DDEugg44rnd<i>, ...). models_rnd must hold EVERY permuted family: anything missing from it
+#   goes through comb-p, its enrichments and 04_models.Rmd.
+models_rnd   = models_rnd if "models_rnd" in dir() else []
+models_combp = [model for model in models if model not in models_rnd]
+
 ewas     = ["ewas4combp_"+gse+"_"+prefix+"_"+model_func_name+"_~"+model+".bed"                      for prefix in prefixes for model in models for model_func_name in model_func_names]
-ders     = ["dmrcombp_"+prefix+"_"+model_func_name+"_~"+model+"_"+thresh+".regions-t.bed"          for prefix in prefixes for model in models for model_func_name in model_func_names for thresh in pval_threshs]
+ders     = ["dmrcombp_"+prefix+"_"+model_func_name+"_~"+model+"_"+thresh+".regions-t.bed"          for prefix in prefixes for model in models_combp for model_func_name in model_func_names for thresh in pval_threshs]
 models_html = ["04_models_"+prefix+".html"                                                       for prefix in prefixes]
 
 wildcard_constraints:
@@ -230,9 +238,9 @@ rule models:
     # all the models of a prefix: DER and their overlap, l2fc vs distance to TSS, l2fc correlation between models, tss_ratio vs status within strata
     input:
       rmd  = "04_models.Rmd",
-      ewas = lambda wildcards: ["ewas4combp_"+gse+"_"+wildcards.prefix+"_"+model_func_name+"_~"+model+".bed" for model in models for model_func_name in model_func_names],
-      ders = lambda wildcards: ["dmrcombp_"+wildcards.prefix+"_"+model_func_name+"_~"+model+"_"+thresh+".regions-t.bed" for model in models for thresh in pval_threshs for model_func_name in model_func_names],
+      ewas = lambda wildcards: ["ewas4combp_"+gse+"_"+wildcards.prefix+"_"+model_func_name+"_~"+model+".bed" for model in models_combp for model_func_name in model_func_names],
+      ders = lambda wildcards: ["dmrcombp_"+wildcards.prefix+"_"+model_func_name+"_~"+model+"_"+thresh+".regions-t.bed" for model in models_combp for thresh in pval_threshs for model_func_name in model_func_names],
     output:
       html = "04_models_{prefix}.html",
     threads: 1
-    shell: env + render("04_models.Rmd", 'gse = "'+gse+'"; prefix = "{wildcards.prefix}"; model_func_names = c("'+'", "'.join(model_func_names)+'"); pval_threshs = c("'+'", "'.join(pval_threshs)+'"); models = c("~'+'", "~'.join(models)+'");', "{output.html}")
+    shell: env + render("04_models.Rmd", 'gse = "'+gse+'"; prefix = "{wildcards.prefix}"; model_func_names = c("'+'", "'.join(model_func_names)+'"); pval_threshs = c("'+'", "'.join(pval_threshs)+'"); models = c("~'+'", "~'.join(models_combp)+'");', "{output.html}")
